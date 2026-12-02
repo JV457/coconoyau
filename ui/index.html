@@ -48,6 +48,7 @@ label.check{display:flex;align-items:flex-start}
 @keyframes hop{0%,100%{transform:translateY(0) rotate(-7deg)}50%{transform:translateY(-8px) rotate(7deg)}}
 @keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
 @keyframes blink{0%,100%{opacity:.2}50%{opacity:1}}
+body.calm *{animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){.wait *{animation:none!important}}
 /* Conversation */
 #t-chat{display:flex;flex-direction:column;flex:1;min-height:0}
@@ -169,35 +170,63 @@ label.check{display:flex;align-items:flex-start}
 
 <section id="t-settings" class="view hide"><div>
  <h2>Réglages</h2>
- <div class="card">
-  <label class="check"><input type="checkbox" id="ultra"><span><b>Mode Ultra-Économie RAM (Quantification + Streaming couche par couche)</b><br><span class="mut">Au lancement : cache en 4 bits (q4_0), mmap, flash attention et petits lots. Plus lent, qualité un peu réduite. Ma quantification et mon streaming couche par couche servent à l'outil « Compresser » de « Mes modèles » : le calcul du chat reste fait par llama.cpp.</span></span></label>
-  <label class="check"><input type="checkbox" id="virt"><span><b>Utiliser la RAM virtuelle (fichier d'échange de Windows)</b><br><span class="mut">Autorise un modèle un peu plus gros que la RAM libre : une partie est lue sur le disque. Ça évite le blocage « risque de crash », mais c'est beaucoup plus lent, surtout sur un disque dur. Plus le fichier d'échange est grand, plus ça passe.</span></span></label>
-  <div id="normalram"><label>Mémoire (mode Ultra décoché)</label><select id="rammode"><option value="eco">Économie (conseillé) : cache q8_0</option><option value="normal">Normale : si un modèle refuse de démarrer</option></select></div>
+ <div class="row subnav" id="subnav" style="flex-wrap:wrap;gap:6px;margin-bottom:12px">
+  <button data-sub="text" class="go">💬 Texte</button><button data-sub="img">🖼 Images</button><button data-sub="mem">🧠 Mémoire</button><button data-sub="files">📁 Fichiers et moteurs</button><button data-sub="look">🎨 Apparence</button><button data-sub="upd">🔄 Mises à jour</button>
+ </div>
+
+ <div class="card sub" id="sub-text">
+  <b>Texte</b>
+  <div class="mut">Comment l'IA répond dans le chat.</div>
+  <label>Créativité des réponses<select id="s-temp"><option value="auto">Automatique (réglage du moteur)</option><option value="0.2">Précise (0,2) : code, faits</option><option value="0.7">Équilibrée (0,7)</option><option value="1">Créative (1,0) : histoires</option><option value="1.4">Très créative (1,4) : peut dérailler</option></select></label>
+  <label>Instruction permanente (envoyée au début de chaque conversation)<textarea id="s-sys" rows="3" placeholder="Ex. : Réponds toujours en français, de façon courte et simple."></textarea></label>
   <label>Longueur du contexte (mémoire de la conversation)</label><select id="ctx"><option value="2048">2048 tokens (léger)</option><option value="4096">4096 tokens</option><option value="8192">8192 tokens</option><option value="16384">16384 tokens</option></select>
   <label>Longueur maximale des réponses</label><select id="maxt"><option value="256">Courte (256)</option><option value="512" selected>Moyenne (512)</option><option value="1024">Longue (1024)</option><option value="4096">Très longue (4096)</option></select>
  </div>
- <div class="card">
-  <label class="check" style="margin-top:0"><input type="checkbox" id="introon"><span>Animation de démarrage</span></label>
-  <label class="check"><input type="checkbox" id="introaudio"><span>Musique au démarrage<br><span class="mut">Fichier « musique.mp3 » dans le dossier de CocoNoyau.</span></span></label>
-  <button id="replay">Revoir l'animation</button>
- </div>
-<div class="card">
+
+ <div class="card sub hide" id="sub-img">
   <b>Images</b>
   <div class="mut">Avec un modèle d'image choisi en bas, il suffit d'écrire dans le chat pour créer une image.</div>
-  <label>Taille<select id="i-size"><option value="384">384 px (très léger)</option><option value="512">512 px</option><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
+  <label>Format<select id="i-ratio"><option value="square">Carré</option><option value="portrait">Portrait (plus haut : personnage en pied avec la tête)</option><option value="landscape">Paysage (plus large)</option></select></label>
+  <label>Taille (le petit côté)<select id="i-size"><option value="384">384 px (très léger)</option><option value="512">512 px</option><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
   <label>Étapes (plus = plus beau mais plus lent)<input id="i-steps" type="number" min="1" max="80"></label>
+  <label>Graine (vide = au hasard ; un nombre = même image si même description)<input id="i-seed" type="number" placeholder="au hasard"></label>
   <label>Tags négatifs (ce qu'on ne veut pas voir)<input id="i-neg"></label>
   <label>Dossier de sauvegarde<input id="i-folder"></label>
   <label class="check"><input type="checkbox" id="i-tr"><span>Traduire ma description en anglais avant de créer (recommandé ; utilise un modèle de texte, qui doit accepter le contenu demandé)</span></label>
  </div>
- <div class="card">
-  <label style="margin-top:0">Dossier des modèles<input id="c-dir" placeholder="./models ou C:\Users\TonNom\AI_Models"></label>
+
+ <div class="card sub hide" id="sub-mem">
+  <b>Mémoire et performances</b>
+  <label class="check"><input type="checkbox" id="ultra"><span><b>Mode Ultra-Économie RAM (Quantification + Streaming couche par couche)</b><br><span class="mut">Au lancement : cache en 4 bits (q4_0), mmap, flash attention et petits lots. Plus lent, qualité un peu réduite. Ma quantification et mon streaming couche par couche servent à l'outil « Compresser » de « Mes modèles » : le calcul du chat reste fait par llama.cpp.</span></span></label>
+  <label class="check"><input type="checkbox" id="virt"><span><b>Utiliser la RAM virtuelle (fichier d'échange de Windows)</b><br><span class="mut">Autorise un modèle un peu plus gros que la RAM libre : une partie est lue sur le disque. Ça évite le blocage « risque de crash », mais c'est beaucoup plus lent, surtout sur un disque dur.</span></span></label>
+  <div id="normalram"><label>Mémoire (mode Ultra décoché)</label><select id="rammode"><option value="eco">Économie (conseillé) : cache q8_0</option><option value="normal">Normale : si un modèle refuse de démarrer</option></select></div>
+  <label>RAM maximale utilisable, en Go (0 = pas de limite)<input id="c-ram" type="number" min="0" step="0.5" placeholder="0"></label><div class="mut" id="c-ramhint"></div>
+  <p><button class="go saveconf">Enregistrer</button></p>
+ </div>
+
+ <div class="card sub hide" id="sub-files">
+  <b>Fichiers et moteurs</b>
+  <label>Dossier des modèles<input id="c-dir" placeholder="./models ou C:\Users\TonNom\AI_Models"></label>
   <label>Chemin de llama-server.exe (llama.cpp, pour le texte)<input id="c-llama"></label>
   <label>Chemin de sd-cli.exe ou sd.exe (stable-diffusion.cpp, pour les images)<input id="c-sd"></label>
-  <label>RAM maximale utilisable, en Go (0 = pas de limite)<input id="c-ram" type="number" min="0" step="0.5" placeholder="0"></label><div class="mut" id="c-ramhint"></div>
-  <p><button class="go" id="save">Enregistrer</button> <button id="updnow">🔄 Vérifier les mises à jour</button> <span class="mut" id="updver"></span></p>
-  <p><button id="eng-install">⬇ Installer / mettre à jour les moteurs automatiquement</button></p>
+  <p><button class="go saveconf" id="save">Enregistrer</button> <button id="eng-install">⬇ Installer / mettre à jour les moteurs automatiquement</button></p>
   <div class="mut" id="cpuhint"></div>
+ </div>
+
+ <div class="card sub hide" id="sub-look">
+  <b>Apparence</b>
+  <label>Taille du texte<select id="a-font"><option value="13">Petite</option><option value="14.5">Normale</option><option value="16.5">Grande</option><option value="18.5">Très grande</option></select></label>
+  <label class="check"><input type="checkbox" id="a-calm"><span>Réduire les animations<br><span class="mut">Moins de mouvement, un peu moins de travail pour le processeur : utile sur un vieux PC.</span></span></label>
+  <label class="check"><input type="checkbox" id="introon"><span>Animation de démarrage</span></label>
+  <label class="check"><input type="checkbox" id="introaudio"><span>Musique au démarrage<br><span class="mut">Fichier « musique.mp3 » dans le dossier de CocoNoyau.</span></span></label>
+  <button id="replay">Revoir l'animation</button>
+ </div>
+
+ <div class="card sub hide" id="sub-upd">
+  <b>Mises à jour</b>
+  <div class="mut">CocoNoyau télécharge et installe la nouvelle version tout seul, puis se relance.</div>
+  <label class="check"><input type="checkbox" id="u-auto"><span>Vérifier automatiquement (au démarrage, puis toutes les 30 minutes)</span></label>
+  <p><button class="go" id="updnow">🔄 Vérifier maintenant</button> <span class="mut" id="updver"></span></p>
  </div>
 </div></section>
 
@@ -688,8 +717,8 @@ async function send(){
   target.messages.push(message);
   // Seule la dernière image est envoyée en entier (les plus anciennes ne sont plus en mémoire) : moins de calcul, moins de RAM.
   const lastPics=target.messages.map((m,i)=>m.pics?.length?i:-1).reduce((a,b)=>Math.max(a,b),-1);
-  const history=target.messages.filter(m=>m.role!=='image').map((m,i,all)=>({role:m.role,content:m.pics?.length&&m===target.messages[lastPics]?[{type:'text',text:m.content},...m.pics.map(u=>({type:'image_url',image_url:{url:u}}))]:m.content}));
-  try{replyId=(await api('chat',{messages:history,max_tokens:+$('#maxt').value})).id}catch(e){target.messages.pop();throw e}
+  const sysMsg=(store.get('sys','')||'').trim();const history=(sysMsg?[{role:'system',content:sysMsg}]:[]).concat(target.messages.filter(m=>m.role!=='image').map((m,i,all)=>({role:m.role,content:m.pics?.length&&m===target.messages[lastPics]?[{type:'text',text:m.content},...m.pics.map(u=>({type:'image_url',image_url:{url:u}}))]:m.content})));
+  try{replyId=(await api('chat',{messages:history,max_tokens:+$('#maxt').value,...(store.get('temp','auto')==='auto'?{}:{temperature:+store.get('temp')})})).id}catch(e){target.messages.pop();throw e}
   bubble=answer;replyChat=target;waiting=true;saveChats();
   // La carte apparaît tout de suite, sans attendre le premier relevé.
   waitCard?.remove();waitCard=waitBox();answer.after(waitCard.node);answer.classList.add('hide');
@@ -724,7 +753,7 @@ function browse(target,kind){return button(kind==='file'?'Parcourir un fichier�
 
 /* ---------- Images : avec un modèle d'image choisi, un message dans le chat crée l'image ---------- */
 let imgJob=null;
-const imgSet=()=>({size:+store.get('imgsize',512),steps:+store.get('imgsteps',20),neg:store.get('imgneg','blurry, low quality, bad hands'),folder:store.get('imgfolder','./outputs/images'),tr:store.get('imgtr',true)});
+const imgSet=()=>({ratio:store.get('imgratio','square'),seed:store.get('imgseed',''),size:+store.get('imgsize',512),steps:+store.get('imgsteps',20),neg:store.get('imgneg','blurry, low quality, bad hands'),folder:store.get('imgfolder','./outputs/images'),tr:store.get('imgtr',true)});
 const REFUSED=/^\s*(refus|i'?m sorry|i am sorry|i can'?[t’]|je suis désolé|désolé,|je ne peux pas|je ne suis pas en mesure|as an ai)/i;
 // Un tour de modèle de texte (chargé à la demande) : renvoie la phrase traitée, ou null si annulé.
 async function runText(modelName,mode,text,label,status){
@@ -751,7 +780,7 @@ async function generateImage(description){
   let prompt=description;
   // La description (en français) est traduite en anglais par le modèle de texte : les modèles d'image la comprennent mieux.
   if(set.tr&&textModel){const t=await runText(textModel.name,'translate',description,'Traduction de ta description en anglais…',status);if(t===null){c.remove();return}prompt=t}
-  r=await launch(model.name,'image',false,{prompt,negative:set.neg,output_dir:set.folder,size:set.size,steps:set.steps});
+  r=await launch(model.name,'image',false,{prompt,negative:set.neg,output_dir:set.folder,size:set.size,steps:set.steps,ratio:set.ratio,...(set.seed===''||set.seed==null?{}:{seed:+set.seed})});
  }catch(e){status.replaceChildren(el('div',e.message,'red'));return}
  finally{loading=null;setBusy()}
  if(!r){c.remove();return}
@@ -864,7 +893,7 @@ function renderEngines(g){
 $('#engretry').onclick=()=>api('engines_install',{}).then(tick).catch(e=>say(e.message));
 $('#eng-install').onclick=async()=>{if(!await ask('Télécharger et installer les moteurs llama.cpp et stable-diffusion.cpp (environ 50 Mo) ? Les moteurs déjà installés seront remplacés.'))return;await api('engines_install',{force:true});tick()};
 async function loadConfig(){const c=await api('config');$('#c-dir').value=c.models_dir;$('#c-llama').value=c.llama_exe;$('#c-sd').value=c.sd_exe;$('#c-ram').value=c.max_ram_gb||0;try{const h=(await api('status')).hw||{};if(h.ram_total)$('#c-ramhint').textContent=`Ton PC a ${size(h.ram_total)} de RAM. Les modèles trop gros pour ce plafond sont refusés, et si un moteur le dépasse il est ralenti.`}catch{}}
-$('#save').onclick=async()=>{try{await api('save_config',{models_dir:$('#c-dir').value,llama_exe:$('#c-llama').value,sd_exe:$('#c-sd').value,max_ram_gb:parseFloat($('#c-ram').value)||0});updateCheck(false);await say('Enregistré.');await loadModels();tick()}catch(e){await say(e.message)}};
+const saveCfg=async()=>{try{await api('save_config',{models_dir:$('#c-dir').value,llama_exe:$('#c-llama').value,sd_exe:$('#c-sd').value,max_ram_gb:parseFloat($('#c-ram').value)||0});updateCheck(false);await say('Enregistré.');await loadModels();tick()}catch(e){await say(e.message)}};document.querySelectorAll('.saveconf').forEach(b=>b.onclick=saveCfg);
 
 /* ---------- Animation de démarrage : Coco surfe au soleil couchant ---------- */
 // Dessin 2D simple à 30 images par seconde au maximum, entièrement arrêté après l'intro.
@@ -1031,8 +1060,8 @@ function updateProgress(u){
   $('#updinfo').textContent=u.launched?'Installation en cours : CocoNoyau se ferme puis se rouvre tout seul…':`${u.message} ${u.total?pc.toFixed(0)+' % · '+size(u.done)+' / '+size(u.total):''}`;
   if(u.launched&&!updQuit){updQuit=true;setTimeout(()=>api('quit').catch(()=>{}),800)}}}
 // Vérification à chaque ouverture, puis toutes les 30 minutes, et au retour dans la fenêtre (au plus une fois toutes les 10 minutes).
-let updLast=0;const updAuto=()=>{if(Date.now()-updLast<600000)return;updLast=Date.now();updateCheck(false)};
-setTimeout(()=>{updLast=Date.now();updateCheck(false)},3000);setInterval(updAuto,30*60*1000);
+let updLast=0;const updAuto=()=>{if(!store.get('autoupd',true)||Date.now()-updLast<600000)return;updLast=Date.now();updateCheck(false)};
+setTimeout(()=>{updLast=Date.now();if(store.get('autoupd',true))updateCheck(false)},3000);setInterval(updAuto,30*60*1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)updAuto()});
 
 drawChats();loadModels().catch(()=>{});api('engines_install',{}).catch(()=>{});tick();
@@ -1045,4 +1074,18 @@ document.querySelector('img.logo').src=document.querySelector('link[rel=icon]').
  $('#i-neg').onchange=e=>store.set('imgneg',e.target.value);
  $('#i-folder').onchange=e=>store.set('imgfolder',e.target.value.trim()||'./outputs/images');
  $('#i-tr').onchange=e=>store.set('imgtr',e.target.checked)}
+
+/* Sous-pages des réglages + nouveaux réglages (gardés sur ce PC) */
+{const showSub=n=>{document.querySelectorAll('#t-settings .sub').forEach(x=>x.classList.toggle('hide',x.id!=='sub-'+n));document.querySelectorAll('#subnav button').forEach(x=>x.classList.toggle('go',x.dataset.sub===n));store.set('sub',n)};
+ document.querySelectorAll('#subnav button').forEach(b=>b.onclick=()=>showSub(b.dataset.sub));
+ showSub(document.querySelector('#sub-'+store.get('sub','text'))?store.get('sub','text'):'text');
+ $('#s-temp').value=String(store.get('temp','auto'));$('#s-temp').onchange=e=>store.set('temp',e.target.value);
+ $('#s-sys').value=store.get('sys','');$('#s-sys').onchange=e=>store.set('sys',e.target.value.slice(0,2000));
+ $('#i-ratio').value=store.get('imgratio','square');$('#i-ratio').onchange=e=>store.set('imgratio',e.target.value);
+ $('#i-seed').value=store.get('imgseed','');$('#i-seed').onchange=e=>store.set('imgseed',e.target.value.trim()===''?'':Math.trunc(+e.target.value)||0);
+ const applyLook=()=>{document.body.style.fontSize=store.get('font',14.5)+'px';document.body.classList.toggle('calm',!!store.get('calm',false))};
+ $('#a-font').value=String(store.get('font',14.5));$('#a-font').onchange=e=>{store.set('font',+e.target.value);applyLook()};
+ $('#a-calm').checked=!!store.get('calm',false);$('#a-calm').onchange=e=>{store.set('calm',e.target.checked);applyLook()};
+ $('#u-auto').checked=!!store.get('autoupd',true);$('#u-auto').onchange=e=>store.set('autoupd',e.target.checked);
+ applyLook();['#s-temp','#i-ratio','#i-size','#a-font','#ctx','#maxt','#rammode'].forEach(x=>dropdown($(x)))}
 </script></body></html>

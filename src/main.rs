@@ -83,6 +83,12 @@ struct Params {
     prompt: String,
     size: u32,
     steps: u32,
+    /// "square" (défaut), "portrait" ou "landscape".
+    ratio: String,
+    /// Graine de l'image : absente = au hasard.
+    seed: Option<i64>,
+    /// Créativité du texte (0 à 2) : absente = réglage du moteur.
+    temperature: Option<f32>,
     force: bool,
     /// Autoriser la RAM virtuelle (fichier d'échange) pour un modèle plus gros que la RAM libre.
     virt: bool,
@@ -316,17 +322,17 @@ impl App {
                 r.set_model_bytes(model.size + projector_bytes);
             }
             Kind::Image => {
-                let size = p.size.clamp(256, 1536) / 64 * 64;
+                let (width, height) = runner::dimensions(p.size, &p.ratio);
                 let steps = p.steps.clamp(1, 80);
                 let (lo, hi) = compat::image_time(&machine, &model.name, verdict.mode == "GPU", steps);
                 // Le temps de calcul dépend du nombre de pixels.
                 let base = if compat::image_family(&model.name) == compat::Family::Sd15 { 512.0 } else { 1024.0 };
-                let scale = (size as f64 / base).powi(2);
+                let scale = (width as f64 * height as f64) / (base * base);
                 let estimate = load + (lo + hi) / 2.0 * scale;
                 let folder = p.output_dir.trim().trim_matches('"');
                 let folder = PathBuf::from(if folder.is_empty() { runner::OUTPUTS } else { folder });
                 let negative = runner::clean_tags(&p.negative);
-                let request = runner::ImageRequest { prompt: &tags, negative: &negative, folder: &folder, size, steps };
+                let request = runner::ImageRequest { prompt: &tags, negative: &negative, folder: &folder, width, height, steps, seed: p.seed };
                 let output = r.image(exe, &model.name, &first, request, cores, ram, estimate)?;
                 r.set_model_bytes(model.size);
                 drop(r);
@@ -534,7 +540,7 @@ impl App {
             "chat" => {
                 if !self.runner.lock().unwrap().is_running(Mode::Chat) { return Err("Lance d'abord un modèle de texte.".into()); }
                 if p.messages.is_empty() { return Err("Message vide.".into()); }
-                let id = self.chat.send(p.messages, p.max_tokens.clamp(32, 8192), None)?;
+                let id = self.chat.send(p.messages, p.max_tokens.clamp(32, 8192), p.temperature.map(|t| (t as f64).clamp(0.0, 2.0)))?;
                 Ok(json!({ "id": id }))
             }
             "chat_stop" => { self.chat.cancel(); Ok(json!({ "ok": true })) }

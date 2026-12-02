@@ -137,8 +137,19 @@ pub struct ImageRequest<'a> {
     pub prompt: &'a str,
     pub negative: &'a str,
     pub folder: &'a Path,
-    pub size: u32,
+    /// Largeur et hauteur en pixels (multiples de 64).
+    pub width: u32,
+    pub height: u32,
     pub steps: u32,
+    /// None = graine au hasard ; un nombre = même image à chaque fois pour la même description.
+    pub seed: Option<i64>,
+}
+
+/// Format de l'image : carré, portrait (plus haut, garde la tête d'un personnage en pied) ou paysage.
+pub fn dimensions(size: u32, ratio: &str) -> (u32, u32) {
+    let size = size.clamp(256, 1536) / 64 * 64;
+    let long = ((size as f64 * 1.5) as u32 / 64 * 64).min(1536);
+    match ratio { "portrait" => (size, long), "landscape" => (long, size), _ => (size, size) }
 }
 
 impl Runner {
@@ -220,11 +231,12 @@ impl Runner {
             "-m".into(), model.display().to_string(),
             "-p".into(), req.prompt.to_string(),
             "-o".into(), output.display().to_string(),
-            "-W".into(), req.size.to_string(), "-H".into(), req.size.to_string(),
+            "-W".into(), req.width.to_string(), "-H".into(), req.height.to_string(),
             "--steps".into(), req.steps.to_string(),
             "-t".into(), threads.to_string(),
         ];
         if !req.negative.is_empty() { args.extend(["--negative-prompt".into(), req.negative.to_string()]); }
+        if let Some(seed) = req.seed { args.extend(["-s".into(), seed.to_string()]); }
         let extra = if ram == Ram::Normal { Vec::new() } else { sd_ram_flags(&help_text(exe)?, ram, &model.display().to_string()) };
         args.extend(extra.clone());
         self.spawn(exe, &args)?;
@@ -297,6 +309,16 @@ mod tests {
         assert_eq!(parse_progress("| 3/20 - 12.50s/it", 20), Some((3, 12.5)));
         assert_eq!(parse_progress("| 3/8 - 1.00s/it", 20), None);
     }
+    #[test]
+    fn image_formats() {
+        assert_eq!(dimensions(512, "square"), (512, 512));
+        assert_eq!(dimensions(512, "portrait"), (512, 768));
+        assert_eq!(dimensions(512, "landscape"), (768, 512));
+        assert_eq!(dimensions(1024, "portrait"), (1024, 1536));
+        assert_eq!(dimensions(1500, "portrait"), (1472, 1536)); // plafonné à 1536
+        assert_eq!(dimensions(100, "carré"), (256, 256));
+    }
+
     #[test]
     fn image_names() {
         assert!(valid_image_name("image_123.png"));

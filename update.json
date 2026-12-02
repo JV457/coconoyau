@@ -1,6 +1,6 @@
 {
-  "version": "2.9.11",
+  "version": "2.9.12",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Recherche qui comprend les noms de dossiers locaux, images directement dans le chat, filtres Code, réglage de RAM maximale, import de .safetensors locaux, poids des tags, mise à jour des IA locales.",
+  "notes": "Réglages en sous-pages (Texte, Images, Mémoire, Fichiers et moteurs, Apparence, Mises à jour). Nouveaux réglages : créativité du texte, instruction permanente, format d'image (portrait/paysage), graine, taille du texte, réduction des animations, mise à jour automatique.",
   "page": "https://github.com/JV457/coconoyau"
 }
