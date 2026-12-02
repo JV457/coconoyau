@@ -63,6 +63,11 @@ pub fn is_image_addon(m: &Model) -> bool {
         || id.contains("text-encoder") || id.contains("lora") || id.contains("prompt-upsampler")
 }
 
+/// Modèle de programmation : « code » dans son nom ou ses étiquettes (Qwen2.5-Coder, Codestral, StarCoder…).
+pub fn is_code_model(m: &Model) -> bool {
+    m.id.to_lowercase().contains("code") || m.tags.iter().any(|t| t.to_lowercase().contains("code"))
+}
+
 /// Le modèle appartient-il à la famille demandée ? « abliterated » : le mot est dans son nom ou ses étiquettes.
 /// « uncensored » : idem, mais sans « abliterated » (un modèle abliterated n'apparaît que dans sa propre liste).
 pub fn flavor_matches(m: &Model, flavor: &str) -> bool {
@@ -215,7 +220,7 @@ impl Hf {
         let res = self.send(&build, url)?;
         match res.status().as_u16() {
             200 | 206 => Ok(res),
-            401 | 403 => Err("Accès refusé : modèle privé ou protégé (accepte ses conditions sur huggingface.co et définis HF_TOKEN).".into()),
+            401 | 403 => Err("Accès refusé ou dépôt introuvable : vérifie le nom (auteur/modèle). Si le modèle est protégé, accepte ses conditions sur huggingface.co et définis HF_TOKEN.".into()),
             404 => Err("Introuvable sur Hugging Face.".into()),
             429 => Err("Trop de requêtes : attends quelques minutes.".into()),
             c => Err(format!("Hugging Face a répondu HTTP {c}.")),
@@ -229,6 +234,7 @@ impl Hf {
         let flavor = if kind.ends_with("abliterated") { Some("abliterated") } else if kind.ends_with("uncensored") { Some("uncensored") } else { None };
         let base = match kind {
             k if k.starts_with("vision") => "vision",
+            k if k.starts_with("code") => "code",
             k if k.starts_with("image-") && flavor.is_some() => "image-all",
             "abliterated" | "uncensored" => "text",
             k => k,
@@ -241,7 +247,9 @@ impl Hf {
             "vision" => "&pipeline_tag=image-text-to-text&filter=gguf",
             _ => "&filter=gguf",
         };
-        let text = match flavor { Some(w) => format!("{q} {w}").trim().to_string(), None => q.to_string() };
+        // Modèles de code : le mot « code » est ajouté à la recherche (il trouve coder, codestral, starcoder…).
+        let code = if base == "code" { "code " } else { "" };
+        let text = match flavor { Some(w) => format!("{q} {code}{w}").trim().to_string(), None => format!("{q} {}", code.trim()).trim().to_string() };
         let mut models = self.query(sort_key, extra, &text)?;
         if let Some(w) = flavor {
             models.retain(|m| flavor_matches(m, w));
@@ -251,6 +259,8 @@ impl Hf {
         if base.starts_with("image") && flavor.is_some() {
             models.retain(|m| !is_image_addon(m) && m.tags.iter().any(|t| matches!(t.to_lowercase().as_str(), "gguf" | "safetensors")));
         }
+        // La liste « code » ne garde que les modèles dont le nom ou les étiquettes parlent de code.
+        if base == "code" { models.retain(is_code_model); }
         // La liste « texte » ne contient pas d'images.
         if base == "text" && flavor.is_some() { models.retain(|m| m.pipeline_tag.as_deref() != Some("text-to-image")); }
         // Recherche de texte : on retire les modèles que le chat ne peut pas lancer.
@@ -363,6 +373,17 @@ mod tests {
         assert!(ok(&m("abenzerps/Qwen-Image-2.1-Uncensored-GGUF", &["gguf"])));
         assert!(!ok(&m("imagepipeline/flux_uncensored_nsfw_v2", &["diffusers"])));
         assert!(!ok(&m("ponpoke/flux2-klein-9b-uncensored-text-encoder", &["safetensors"])));
+    }
+
+    #[test]
+    fn code_lists_keep_coding_models_and_flavors() {
+        let m = |id: &str, tags: &[&str]| Model { id: id.into(), downloads: 0, likes: 0, created_at: String::new(), pipeline_tag: None, tags: tags.iter().map(|t| t.to_string()).collect() };
+        let abl = m("bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF", &["gguf"]);
+        let unc = m("a/DeepSeek-Coder-uncensored-GGUF", &[]);
+        let plain = m("a/Llama-abliterated-GGUF", &[]);
+        assert!(is_code_model(&abl) && is_code_model(&unc) && !is_code_model(&plain));
+        assert!(flavor_matches(&abl, "abliterated") && !flavor_matches(&abl, "uncensored"));
+        assert!(flavor_matches(&unc, "uncensored") && !flavor_matches(&unc, "abliterated"));
     }
 
     #[test]

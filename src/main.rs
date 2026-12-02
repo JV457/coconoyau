@@ -3,7 +3,6 @@
 // Pas de fenêtre noire (console) sous Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod chat;
-mod code;
 mod dialog;
 mod compat;
 mod hardware;
@@ -54,13 +53,6 @@ impl Default for Config {
     fn default() -> Self { Config { models_dir: "./models".into(), llama_exe: String::new(), sd_exe: String::new(), update_source: String::new(), max_ram_gb: 0.0 } }
 }
 
-/// Une demande /code : la cible est fixée au départ, les fichiers viennent de la réponse du modèle.
-struct CodeJob {
-    id: u64,
-    target: code::Target,
-    files: Option<Vec<code::CodeFile>>,
-}
-
 struct App {
     hw: hardware::Shared,
     hf: Arc<hf::Hf>,
@@ -69,7 +61,6 @@ struct App {
     chat: Arc<chat::Chat>,
     config: Arc<RwLock<Config>>,
     images: Mutex<Vec<PathBuf>>,
-    code_jobs: Mutex<Vec<CodeJob>>,
     compressor: Arc<jobs::Compressor>,
     /// Vrai quand le garde-fou mémoire ralentit le moteur ×5.
     slowed: std::sync::atomic::AtomicBool,
@@ -465,23 +456,6 @@ impl App {
         json!({ "images": names })
     }
 
-    fn start_code(&self, p: &Params) -> Result<Value, String> {
-        if p.prompt.trim().is_empty() { return Err("Décris ce qu'il faut coder.".into()); }
-        let target = code::resolve_target(&p.target)?;
-        let ctx = {
-            let mut r = self.runner.lock().unwrap();
-            if !r.is_running(Mode::Chat) || !r.task.as_ref().is_some_and(|t| t.ready) {
-                return Err("Lance d'abord un modèle de texte (onglet « Mes modèles ») et attends qu'il soit prêt.".into());
-            }
-            r.task.as_ref().map_or(2048, |t| t.ctx)
-        };
-        let (messages, max_tokens) = code::build_messages(&target, &p.prompt, ctx)?;
-        let id = self.chat.send(messages, max_tokens, Some(0.2))?;
-        let mut jobs = self.code_jobs.lock().unwrap();
-        if jobs.len() >= 5 { jobs.remove(0); }
-        jobs.push(CodeJob { id, target, files: None });
-        Ok(json!({ "id": id, "max_tokens": max_tokens }))
-    }
 
     /// Reformule ou détaille une description d'image avec le modèle de texte déjà chargé.
     fn start_rewrite(&self, p: &Params) -> Result<Value, String> {
@@ -497,32 +471,9 @@ impl App {
         Ok(json!({ "id": id, "max_tokens": max_tokens }))
     }
 
-    fn code_preview(&self, id: u64) -> Result<Value, String> {
-        let reply = self.chat.reply.lock().unwrap().clone();
-        if reply.id != id || reply.active { return Err("La réponse n'est pas disponible.".into()); }
-        let mut jobs = self.code_jobs.lock().unwrap();
-        let job = jobs.iter_mut().find(|j| j.id == id).ok_or("Demande de code inconnue.")?;
-        let (files, refused) = code::parse_files(&reply.text, job.target.file.as_deref());
-        let list: Vec<Value> = files.iter().map(|f| json!({
-            "path": f.path, "content": f.content, "complete": f.complete,
-            "exists": job.target.root.join(&f.path).is_file(),
-        })).collect();
-        job.files = Some(files);
-        Ok(json!({ "files": list, "refused": refused, "root": job.target.root.display().to_string(),
-            "truncated": reply.truncated, "error": reply.error, "raw": reply.text }))
-    }
-
-    fn code_write(&self, id: u64) -> Result<Value, String> {
-        let jobs = self.code_jobs.lock().unwrap();
-        let job = jobs.iter().find(|j| j.id == id).ok_or("Demande de code expirée : relance /code.")?;
-        let files = job.files.as_ref().ok_or("Affiche d'abord l'aperçu.")?;
-        Ok(json!(code::write_files(&job.target, files)?))
-    }
-
     fn open_folder(&self, p: &Params) -> Result<Value, String> {
         let dir = match p.folder.as_str() {
             "image" => self.image_path(&p.name).and_then(|f| f.parent().map(PathBuf::from)).ok_or("Image introuvable.")?,
-            "code" => self.code_jobs.lock().unwrap().iter().find(|j| j.id == p.id).map(|j| j.target.root.clone()).ok_or("Demande expirée.")?,
             "outputs" => PathBuf::from(runner::OUTPUTS),
             _ => self.root(),
         };
@@ -604,10 +555,7 @@ impl App {
             }
             "import_status" => Ok(json!(*self.import.lock().unwrap())),
             "browse" => Ok(json!({ "path": dialog::pick(p.kind == "file")? })),
-            "code" => self.start_code(&p),
             "rewrite" => self.start_rewrite(&p),
-            "code_preview" => self.code_preview(p.id),
-            "code_write" => self.code_write(p.id),
             "config" => Ok(json!(*self.config.read().unwrap())),
             "engines_install" => self.install_engines(p.force),
             "update_check" => {
@@ -711,7 +659,6 @@ fn new_app() -> Arc<App> {
         chat: Arc::default(),
         config: Arc::new(RwLock::new(config)),
         images: Mutex::new(std::fs::read(IMAGES_FILE).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
-        code_jobs: Mutex::default(),
         compressor: Arc::default(),
         slowed: Default::default(),
         engines: Default::default(),
