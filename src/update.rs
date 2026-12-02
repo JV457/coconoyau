@@ -116,8 +116,25 @@ fn from_manifest(m: Manifest) -> Info {
 }
 
 /// Interroge la source. `Ok(None)` : aucune source réglée.
+/// « https://github.com/auteur/depot » (adresse de la PAGE, copiée du navigateur) devient « auteur/depot ».
+/// Les autres adresses (fichier de version, raw.githubusercontent.com…) restent telles quelles.
+pub fn normalize_source(source: &str) -> String {
+    let t = source.trim().trim_matches('"').trim_end_matches('/');
+    let rest = ["https://github.com/", "http://github.com/", "https://www.github.com/", "github.com/"].iter().find_map(|p| t.strip_prefix(p));
+    if let Some(rest) = rest {
+        let mut it = rest.split(['/', '?', '#']);
+        if let (Some(owner), Some(repo)) = (it.next(), it.next()) {
+            let repo = repo.strip_suffix(".git").unwrap_or(repo);
+            let candidate = format!("{owner}/{repo}");
+            if is_repo(&candidate) { return candidate; }
+        }
+    }
+    t.to_string()
+}
+
 pub fn check(hf: &Hf, source: &str) -> Result<Option<Info>, String> {
-    let source = source.trim();
+    let source = normalize_source(source);
+    let source = source.as_str();
     if source.is_empty() { return Ok(None); }
     if is_repo(source) {
         // 1) la dernière « release » GitHub ; 2) à défaut (aucune release, dépôt sans release), le fichier update.json du dépôt.
@@ -215,6 +232,16 @@ mod tests {
     #[test]
     fn manifest_url_points_to_update_json_on_main() {
         assert_eq!(manifest_url("JV457/coconoyau"), "https://raw.githubusercontent.com/JV457/coconoyau/main/update.json");
+    }
+
+    #[test]
+    fn github_page_urls_become_owner_repo() {
+        assert_eq!(normalize_source("https://github.com/JV457/coconoyau"), "JV457/coconoyau");
+        assert_eq!(normalize_source(" https://github.com/JV457/coconoyau/ "), "JV457/coconoyau");
+        assert_eq!(normalize_source("https://github.com/JV457/coconoyau.git"), "JV457/coconoyau");
+        assert_eq!(normalize_source("github.com/JV457/coconoyau/releases"), "JV457/coconoyau");
+        assert_eq!(normalize_source("JV457/coconoyau"), "JV457/coconoyau");
+        assert_eq!(normalize_source("https://raw.githubusercontent.com/JV457/coconoyau/main/update.json"), "https://raw.githubusercontent.com/JV457/coconoyau/main/update.json");
     }
 
     #[test]
