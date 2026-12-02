@@ -1,0 +1,11 @@
+target/
+engines/
+models/
+outputs/
+*.pem
+*.key
+*.pfx
+cle-privee*
+installeur/assets/coconoyau.exe
+installeur/assets/WebView2Loader.dll
+installeur/assets/musique.mp3

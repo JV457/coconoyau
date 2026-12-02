@@ -1,0 +1,17 @@
+TA MUSIQUE (MP3 ou WAV)
+
+Ta musique "Local AI Groove" est déjà intégrée (assets\musique.mp3).
+Pour en changer sans recompiler : pose "musique.mp3" (ou .wav) dans le MEME dossier que
+CocoNoyau-Installer.exe. CocoNoyau au démarrage ne lit que le MP3.
+
+Pour l'intégrer dans l'exe : remplace assets\musique.mp3, puis lance compiler.bat.
+
+L'histoire dure environ 36 secondes. La musique est lue en boucle.
+  0 s   Coco dort dans le palmier, puis tombe (1,4 s à 3,6 s)
+  6 s   elle se réveille
+ 10 s   elle est triste
+ 16 s   la petite lumière arrive
+ 21 s   premier dessin raté
+ 26 s   elle recommence : le soleil
+ 30 s   le jour se lève, fête
+ 34 s   bienvenue

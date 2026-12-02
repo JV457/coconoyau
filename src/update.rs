@@ -1,0 +1,213 @@
+//! Mises à jour : on compare la version installée à la dernière version publiée.
+//!
+//! La source est réglée dans les Réglages, sous l'une de ces deux formes :
+//! - `proprietaire/depot` : les « Releases » GitHub du dépôt (le fichier *Installer*.exe joint est téléchargé) ;
+//! - une adresse `https://…` d'un petit fichier JSON : `{"version":"2.7.0","url":"https://…/CocoNoyau-Installer.exe","notes":"…"}`.
+//!
+//! Rien n'est installé sans clic de la personne. Aucune donnée n'est envoyée : on lit seulement une page publique.
+
+use crate::hf::Hf;
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// Dépôt GitHub public où sont publiées les versions (« Releases »), utilisé si les Réglages sont vides.
+pub const DEFAULT_SOURCE: &str = "JV457/coconoyau";
+
+/// Ce que la fenêtre affiche.
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+pub struct Info {
+    pub current: String,
+    pub latest: String,
+    pub available: bool,
+    pub notes: String,
+    /// Fichier à télécharger (installateur). Vide : on ne propose que d'ouvrir la page.
+    pub url: String,
+    pub page: String,
+}
+
+/// Avancement du téléchargement de la mise à jour.
+#[derive(Serialize, Clone, Default)]
+pub struct UpdateJob {
+    pub active: bool,
+    pub message: String,
+    pub done: u64,
+    pub total: u64,
+    pub error: Option<String>,
+    /// Vrai quand l'installateur est lancé : l'application peut se fermer.
+    pub launched: bool,
+}
+
+#[derive(Deserialize)]
+struct Asset { name: String, browser_download_url: String }
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)] body: Option<String>,
+    #[serde(default)] html_url: String,
+    #[serde(default)] assets: Vec<Asset>,
+}
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+    #[serde(default)] url: String,
+    #[serde(default)] notes: String,
+    #[serde(default)] page: String,
+}
+
+/// « v2.6.0 » ou « 2.6 » → [2, 6, 0]. Tout ce qui n'est pas un nombre est ignoré (« 2.7.0-beta » → [2,7,0]).
+pub fn parse_version(v: &str) -> Vec<u64> {
+    v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).map_while(|p| p.parse::<u64>().ok()).collect()
+}
+
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    let (mut a, mut b) = (parse_version(latest), parse_version(current));
+    if a.is_empty() { return false; }
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    a > b
+}
+
+fn github_api() -> String {
+    std::env::var("GITHUB_ENDPOINT").unwrap_or_else(|_| "https://api.github.com".into()).trim_end_matches('/').to_string()
+}
+
+fn is_repo(s: &str) -> bool {
+    let mut it = s.split('/');
+    let ok = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
+    matches!((it.next(), it.next(), it.next()), (Some(a), Some(b), None) if ok(a) && ok(b))
+}
+
+/// Seules les adresses chiffrées (https) sont acceptées ; http reste permis pour la machine locale (essais).
+pub fn safe_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")
+}
+
+fn from_release(r: Release) -> Info {
+    let installer = r.assets.iter()
+        .find(|a| { let n = a.name.to_lowercase(); n.contains("install") && n.ends_with(".exe") })
+        .map(|a| a.browser_download_url.clone()).unwrap_or_default();
+    Info {
+        current: CURRENT.into(), available: is_newer(&r.tag_name, CURRENT),
+        latest: r.tag_name.trim_start_matches(['v', 'V']).into(),
+        notes: r.body.unwrap_or_default().chars().take(1200).collect(),
+        url: if safe_url(&installer) { installer } else { String::new() }, page: r.html_url,
+    }
+}
+
+fn from_manifest(m: Manifest) -> Info {
+    Info {
+        current: CURRENT.into(), available: is_newer(&m.version, CURRENT),
+        latest: m.version.trim_start_matches(['v', 'V']).into(), notes: m.notes.chars().take(1200).collect(),
+        url: if safe_url(&m.url) { m.url } else { String::new() },
+        page: if safe_url(&m.page) { m.page } else { String::new() },
+    }
+}
+
+/// Interroge la source. `Ok(None)` : aucune source réglée.
+pub fn check(hf: &Hf, source: &str) -> Result<Option<Info>, String> {
+    let source = source.trim();
+    if source.is_empty() { return Ok(None); }
+    if is_repo(source) {
+        let mut res = hf.get(&format!("{}/repos/{source}/releases/latest", github_api()), None)
+            .map_err(|e| format!("Vérification impossible : {e}"))?;
+        let r: Release = res.body_mut().read_json().map_err(|e| format!("Réponse illisible : {e}"))?;
+        return Ok(Some(from_release(r)));
+    }
+    if !safe_url(source) { return Err("La source des mises à jour doit être « proprietaire/depot » ou une adresse https://".into()); }
+    let mut res = hf.get(source, None).map_err(|e| format!("Vérification impossible : {e}"))?;
+    let m: Manifest = res.body_mut().read_json().map_err(|e| format!("Fichier de version illisible : {e}"))?;
+    Ok(Some(from_manifest(m)))
+}
+
+fn set(state: &Mutex<UpdateJob>, f: impl FnOnce(&mut UpdateJob)) { f(&mut state.lock().unwrap_or_else(|e| e.into_inner())) }
+
+/// Nom de fichier sûr pour l'installateur téléchargé.
+fn target_path(dir: &Path) -> PathBuf { dir.join("CocoNoyau-Installer-maj.exe") }
+
+/// Télécharge l'installateur dans le dossier temporaire, puis le lance. L'ancien exe n'est jamais touché avant l'installation.
+pub fn download_and_launch(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Result<(), String> {
+    if !safe_url(url) { return Err("Adresse de téléchargement refusée (https obligatoire).".into()); }
+    set(state, |s| *s = UpdateJob { active: true, message: "Téléchargement de la mise à jour…".into(), ..Default::default() });
+    let result = (|| -> Result<(), String> {
+        let mut res = hf.get(url, None)?;
+        let total = res.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        set(state, |s| s.total = total);
+        let path = target_path(&std::env::temp_dir());
+        let part = path.with_extension("part");
+        let mut file = File::create(&part).map_err(|e| format!("Écriture impossible : {e}"))?;
+        let mut reader = res.body_mut().as_reader();
+        let mut buf = vec![0u8; 128 * 1024];
+        let mut head = [0u8; 2];
+        let mut got = 0u64;
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("Téléchargement interrompu : {e}"))?;
+            if n == 0 { break; }
+            if got < 2 { for (i, b) in buf[..n].iter().take(2 - got as usize).enumerate() { head[got as usize + i] = *b; } }
+            got += n as u64;
+            file.write_all(&buf[..n]).map_err(|e| format!("Écriture impossible : {e}"))?;
+            set(state, |s| s.done = got);
+        }
+        drop(file);
+        // Garde-fous : fichier complet et vrai programme Windows (« MZ »).
+        if (total > 0 && got != total) || got < 1024 || &head != b"MZ" {
+            let _ = std::fs::remove_file(&part);
+            return Err("Le fichier téléchargé est incomplet ou n'est pas un programme valide : mise à jour annulée.".into());
+        }
+        let _ = std::fs::remove_file(&path);
+        std::fs::rename(&part, &path).map_err(|e| format!("Écriture impossible : {e}"))?;
+        set(state, |s| s.message = "Lancement de l'installateur…".into());
+        std::process::Command::new(&path).spawn().map_err(|e| format!("Impossible de lancer l'installateur : {e}"))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => { set(state, |s| { s.active = false; s.launched = true; s.message = "Installateur lancé.".into(); }); Ok(()) }
+        Err(e) => { set(state, |s| { s.active = false; s.error = Some(e.clone()); }); Err(e) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_compare_by_number_not_text() {
+        assert!(is_newer("2.10.0", "2.9.0"));
+        assert!(is_newer("v2.6.1", "2.6.0"));
+        assert!(is_newer("3", "2.9.9"));
+        assert!(!is_newer("2.6.0", "2.6.0"));
+        assert!(!is_newer("2.6", "2.6.0"));
+        assert!(!is_newer("2.5.9", "2.6.0"));
+        assert!(!is_newer("n'importe quoi", "2.6.0"));
+        assert_eq!(parse_version("v2.7.0-beta"), vec![2, 7, 0]);
+    }
+
+    #[test]
+    fn source_forms() {
+        assert!(is_repo("coco/coconoyau") && is_repo("a-b/c_d.e"));
+        assert!(!is_repo("coco") && !is_repo("a/b/c") && !is_repo("a/ b") && !is_repo("https://x.fr/a"));
+        assert!(safe_url("https://x.fr/a.exe") && safe_url("http://127.0.0.1:1/a"));
+        assert!(!safe_url("http://evil.fr/a.exe") && !safe_url("file:///c:/a.exe") && !safe_url("ftp://x/a"));
+    }
+
+    #[test]
+    fn release_picks_the_installer_and_refuses_unsafe_links() {
+        let r = Release {
+            tag_name: "v99.0.0".into(), body: Some("Nouveautés".into()), html_url: "https://github.com/a/b/releases/v99".into(),
+            assets: vec![
+                Asset { name: "CocoNoyau.zip".into(), browser_download_url: "https://x/CocoNoyau.zip".into() },
+                Asset { name: "CocoNoyau-Installer.exe".into(), browser_download_url: "https://x/CocoNoyau-Installer.exe".into() },
+            ],
+        };
+        let i = from_release(r);
+        assert!(i.available);
+        assert_eq!(i.latest, "99.0.0");
+        assert_eq!(i.url, "https://x/CocoNoyau-Installer.exe");
+        let m = from_manifest(Manifest { version: "0.0.1".into(), url: "http://evil.fr/a.exe".into(), notes: String::new(), page: String::new() });
+        assert!(!m.available && m.url.is_empty());
+    }
+}
