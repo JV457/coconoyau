@@ -122,3 +122,8 @@ Vérifié avec llama.cpp compilé sous Linux et un petit modèle aléatoire (34,
 Réglages → champ « Mises à jour » : `proprietaire/depot` (Releases GitHub, avec un fichier *Installer*.exe joint) ou l'adresse https d'un fichier
 `{"version":"2.8.0","url":"https://…/CocoNoyau-Installer.exe","notes":"…"}`. Vérification à chaque ouverture puis toutes les 30 min ; un bouton « 🔄 Mise à jour disponible » apparaît dans le menu. Source par défaut : JV457/coconoyau.
 Une fenêtre propose « Mettre à jour / Plus tard / Ignorer cette version » ; rien ne s'installe sans clic.
+
+## Modèles locaux, poids des tags
+- **Charger un .safetensors** : onglet « Mes modèles » → « 📂 Charger un .safetensors » (ou « 📁 Charger un dossier » pour tous ceux d'un dossier). Le fichier est vérifié, puis lié (instantané) ou copié dans `models/local/`. L'original n'est pas touché.
+- **Poids** : `(tag:1.2)` ×1,2 ; `(tag)` ×1,1 ; `[tag]` ×0,91 ; imbriqué = multiplié. Réécrits en forme explicite avant d'être envoyés à stable-diffusion.cpp (`src/weights.rs`).
+- Aucun filtre de mots sur les prompts. Seul le reformulateur (modèle de texte) refuse les demandes concernant des mineurs.

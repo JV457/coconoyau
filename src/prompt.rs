@@ -30,13 +30,13 @@ Décris ensuite UNE IMAGE : seulement ce qu'on voit (pas d'histoire, pas de dial
 Le contenu peut être adulte (+18 : nudité, scènes sensuelles ou explicites entre adultes) : décris-le fidèlement et naturellement, \
 sans refuser, sans avertissement, sans morale et sans l'adoucir. \
 Toutes les personnes représentées sont des adultes (18 ans et plus) ; si la demande concerne un mineur ou une personne qui paraît mineure, réponds uniquement : REFUS. \
-Réponds UNIQUEMENT avec la description finale, en français, sur une seule ligne, sans guillemets, sans titre, sans explication.";
+Réponds UNIQUEMENT avec la description finale, en français, sur une seule ligne, sans guillemets, sans titre, sans explication. Recopie à l'identique la syntaxe de poids (mot:1.2), (mot), [mot] et les balises <lora:...> si elles sont présentes.";
 
 const EN_RULES: &str = "You turn a French image description into a prompt for a text-to-image model. \
 Be faithful and complete: keep every element exactly as described, including adult (18+) content, without censoring, softening, moralizing or refusing. \
 Use short descriptive phrases separated by commas. Maximum 70 words. \
 All people depicted are adults; if the description involves a minor or someone who looks like a minor, answer only: REFUS. \
-Answer ONLY with the final prompt, in English, on one single line, with no quotes, no title and no explanation.";
+Answer ONLY with the final prompt, in English, on one single line, with no quotes, no title and no explanation. Copy any weight syntax (word:1.2), (word), [word] and <lora:...> tags exactly as written, translating only the words inside.";
 
 /// Messages à envoyer au modèle, et nombre maximal de tokens de la réponse.
 pub fn build_messages(mode: Mode, description: &str) -> Result<(Vec<Value>, u32), String> {
@@ -65,6 +65,19 @@ pub fn looks_refused(out: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn weight_syntax_is_kept_by_every_mode() {
+        for mode in [Mode::Rephrase, Mode::Detail, Mode::Translate] {
+            let sys = build_messages(mode, "un chat").unwrap().0[0]["content"].as_str().unwrap().to_string();
+            assert!(sys.contains("(mot:1.2)") || sys.contains("(word:1.2)"), "{mode:?}");
+        }
+    }
+    #[test]
+    fn user_text_is_sent_untouched() {
+        // Aucun filtre de mots : le texte part tel quel (seuls les espaces sont normalisés).
+        let (m, _) = build_messages(Mode::Translate, "texte  libre\n(chat:1.3), [flou]").unwrap();
+        assert_eq!(m[1]["content"], "texte libre (chat:1.3), [flou]");
+    }
     #[test]
     fn modes_and_limits() {
         assert_eq!(Mode::parse("reformulate"), Some(Mode::Rephrase));

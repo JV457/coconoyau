@@ -46,7 +46,11 @@ Format obligatoire pour chaque fichier :\n\
 contenu complet du fichier\n\
 <<<END>>>\n\
 Règles : code complet et fonctionnel, jamais de « ... » ni de TODO, chemins relatifs avec des /, \
-pas de balises ``` autour du contenu, le moins de fichiers possible.";
+pas de balises ``` autour du contenu, le moins de fichiers possible. \
+Les chemins restent DANS le dossier du projet : jamais de chemin absolu (/etc, /usr, /bin, C:\\…). \
+Si la demande est trop grande pour une seule réponse (un système d'exploitation, une application entière), \
+fais seulement la première étape utile et petite (par exemple un script de construction ou un fichier de configuration), pas tout à la fois. \
+N'écris jamais de fichiers binaires (polices, images, exécutables).";
     let mut user = format!("Demande : {}\n", request.trim());
     if let Some(name) = &target.file {
         user.push_str(&format!("Produis uniquement le fichier « {name} ».\n"));
@@ -229,6 +233,14 @@ mod tests {
         assert!(resolve_target("relatif/dossier").is_err());
         assert!(resolve_target("/").is_err());
     }
+    #[test]
+    fn prompt_asks_for_small_relative_steps() {
+        let t = Target { root: PathBuf::from("/tmp/x"), file: None };
+        let (m, _) = build_messages(&t, "un os", 4096).unwrap();
+        let sys = m[0]["content"].as_str().unwrap();
+        assert!(sys.contains("jamais de chemin absolu") && sys.contains("première étape"));
+    }
+
     #[test]
     fn writes_with_backup_and_skips_incomplete() {
         let root = std::env::temp_dir().join(format!("mh_code_{}", std::process::id()));

@@ -166,6 +166,8 @@ pub struct LocalModel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<String>,
     pub vision: bool,
+    /// LoRA, VAE, encodeur de texte… : une pièce qui s'ajoute à un modèle, impossible à lancer seule.
+    pub helper: bool,
 }
 
 /// Vrai pour un fichier de vision (mmproj) : il accompagne un modèle de texte et ne se lance pas seul.
@@ -203,7 +205,7 @@ pub fn scan(root: &Path) -> Vec<LocalModel> {
         let partial = path.ends_with(".part");
         let clean = path.strip_suffix(".part").unwrap_or(&path);
         let name = split_part(clean).map_or_else(|| clean.to_string(), |s| s.0);
-        let g = groups.entry(name.clone()).or_insert_with(|| LocalModel { name, files: vec![], size: 0, partial: false, mmproj: None, vision: false });
+        let g = groups.entry(name.clone()).or_insert_with(|| LocalModel { name, files: vec![], size: 0, partial: false, mmproj: None, vision: false, helper: false });
         g.size += size;
         g.partial |= partial;
         g.files.push(path);
@@ -216,6 +218,7 @@ pub fn scan(root: &Path) -> Vec<LocalModel> {
         let e = projectors.entry(dir_of(m)).or_insert((m.files[0].clone(), m.size));
         if m.size < e.1 { *e = (m.files[0].clone(), m.size); }
     }
+    for m in list.iter_mut() { m.helper = !is_mmproj(&m.name) && crate::hf::is_companion(&m.name); }
     for m in list.iter_mut().filter(|m| !is_mmproj(&m.name) && m.name.to_lowercase().ends_with(".gguf")) {
         if let Some((path, _)) = projectors.get(&dir_of(m)) { m.mmproj = Some(path.clone()); m.vision = true; }
     }
@@ -267,6 +270,19 @@ mod tests {
         assert!(!list.iter().find(|m| m.name == "o__plain/plain-Q4_K_M.gguf").unwrap().vision);
         assert!(!list.iter().find(|m| m.name.ends_with("mmproj-F16.gguf")).unwrap().vision);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn loras_and_vae_are_flagged_as_helpers() {
+        let d = std::env::temp_dir().join(format!("mh_help_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("o__r/loras")).unwrap();
+        fs::write(d.join("o__r/loras/style.safetensors"), b"1").unwrap();
+        fs::write(d.join("o__r/model.safetensors"), b"1").unwrap();
+        let list = scan(&d);
+        assert!(list.iter().find(|m| m.name.ends_with("style.safetensors")).unwrap().helper);
+        assert!(!list.iter().find(|m| m.name == "o__r/model.safetensors").unwrap().helper);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

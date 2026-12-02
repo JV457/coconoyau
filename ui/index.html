@@ -158,7 +158,7 @@ label.check{display:flex;align-items:flex-start}
 
 <section id="t-local" class="view hide"><div>
  <h2>Mes modèles</h2>
- <div class="row card"><div class="grow" id="used"></div><button id="chkmodels" title="Compare tes IA à leur version sur Hugging Face">🔄 Chercher les mises à jour des IA</button><button id="refresh">Actualiser</button><button id="openmodels">Ouvrir le dossier</button></div>
+ <div class="row card"><div class="grow" id="used"></div><button id="impfile" title="Ajoute un modèle .safetensors qui est déjà sur ton PC">📂 Charger un .safetensors</button><button id="impdir" title="Ajoute tous les .safetensors d'un dossier">📁 Charger un dossier</button><button id="chkmodels" title="Compare tes IA à leur version sur Hugging Face">🔄 Chercher les mises à jour des IA</button><button id="refresh">Actualiser</button><button id="openmodels">Ouvrir le dossier</button></div>
  <div id="locals"></div>
 </div></section>
 
@@ -185,6 +185,7 @@ label.check{display:flex;align-items:flex-start}
   <label style="margin-top:0">Dossier des modèles<input id="c-dir" placeholder="./models ou C:\Users\TonNom\AI_Models"></label>
   <label>Chemin de llama-server.exe (llama.cpp, pour le texte)<input id="c-llama"></label>
   <label>Chemin de sd-cli.exe ou sd.exe (stable-diffusion.cpp, pour les images)<input id="c-sd"></label>
+  <label>RAM maximale utilisable, en Go (0 = pas de limite)<input id="c-ram" type="number" min="0" step="0.5" placeholder="0"></label><div class="mut" id="c-ramhint"></div>
   <label>Mises à jour : dépôt GitHub « proprietaire/depot » ou adresse https d'un fichier de version (vide = dépôt officiel JV457/coconoyau)<input id="c-upd" placeholder="proprietaire/depot"></label>
   <p><button class="go" id="save">Enregistrer</button> <button id="updnow">🔄 Vérifier les mises à jour</button> <span class="mut" id="updver"></span></p>
   <p><button id="eng-install">⬇ Installer / mettre à jour les moteurs automatiquement</button></p>
@@ -864,13 +865,14 @@ async function loadLocal(){
   const c=el('div',null,'card'),row=el('div',null,'row');row.style.marginTop='8px';
   c.append(el('div',m.name),el('div',size(m.size)+(m.partial?' · ⚠ incomplet (relance le téléchargement pour reprendre)':''),'mut'));
   const start=kind=>{remember(m.name,kind);selectModel(m.name);if(openChat(null))$('#say').focus()};
-  if(usable(m))row.append(button('💬 Discuter',async()=>start('text')),button('🖼 Créer des images',async()=>start('image')));
+  if(m.helper)c.append(el('div','🧩 Pièce d\'un modèle (LoRA, VAE ou encodeur) : elle ne se lance pas seule.','yellow'));
+  if(usable(m)&&!m.helper)row.append(button('💬 Discuter',async()=>start('text')),button('🖼 Créer des images',async()=>start('image')));
   if(!m.partial&&/\.(gguf|mcz)$/i.test(m.name))row.append(button('🗜 Compresser / tester',()=>compressMenu(m.name)));
   row.append(button('🗑 Supprimer',async()=>{if(!await ask(`Supprimer définitivement « ${m.name} » (${size(m.size)}) de ton PC ?`))return;await api('delete',{name:m.name});await loadLocal();await loadModels()},'del'));
   const st=modelStatus[m.name];
   if(st?.status==='update')row.prepend(el('div','🔄 Nouvelle version disponible ('+(st.local_size===st.remote_size?'contenu modifié, même taille : '+size(st.remote_size):size(st.local_size)+' → '+size(st.remote_size))+')','yellow'),button('⬆ Mettre à jour',()=>updateModel(m,st),'go'));
   else if(st?.status==='ok')c.append(el('div','✔ À jour','green'));
-  if(usable(m)){
+  if(usable(m)&&!m.helper){
    const cat=document.createElement('select');cat.title='Catégorie mémoire de ce modèle';
    for(const[v,t]of[['','Mémoire : comme dans les Réglages'],['normal','Mémoire : Normale (plus rapide)'],['eco','Mémoire : Économie'],['ultra','Mémoire : Ultra-Économie (très vieux PC)']])cat.append(new Option(t,v));
    cat.value=rams[m.name]||'';
@@ -904,6 +906,20 @@ async function updateModel(m,st){
  if(!await ask(`Mettre à jour « ${m.name} » ?\n\nLa nouvelle version (${size(st.remote_size)}) est téléchargée à côté ; l'ancienne reste en place jusqu'à la fin. Si ce modèle est en cours d'utilisation, il sera arrêté.`))return;
  try{await api('model_update',{name:m.name});tick()}catch(e){await say(e.message)}}
 $('#chkmodels').onclick=()=>checkModels(true);
+async function importLocal(kind){
+ try{
+  const j=await api('browse',{kind});if(!j.path)return;
+  await api('import_local',{folder:j.path});
+  const bar=$('#used');
+  for(;;){
+   const s=await api('import_status');
+   bar.textContent=s.active?`${s.message} ${s.total?Math.round(100*s.done/s.total):0} %`:'';
+   if(!s.active){await loadLocal();await say(s.error||s.message);return}
+   await new Promise(r=>setTimeout(r,500));
+  }
+ }catch(e){await say(e.message)}}
+$('#impfile').onclick=()=>importLocal('file');
+$('#impdir').onclick=()=>importLocal('folder');
 // Vérification discrète : 20 s après l'ouverture, puis toutes les 6 h (au plus une fois par heure).
 setTimeout(()=>checkModels(false),20000);setInterval(()=>{if(Date.now()-modelsLast>3600e3)checkModels(false)},30*60e3);
 $('#refresh').onclick=()=>loadLocal();
@@ -934,8 +950,8 @@ function renderEngines(g){
  $('#engretry').classList.toggle('hide',!g.error)}
 $('#engretry').onclick=()=>api('engines_install',{}).then(tick).catch(e=>say(e.message));
 $('#eng-install').onclick=async()=>{if(!await ask('Télécharger et installer les moteurs llama.cpp et stable-diffusion.cpp (environ 50 Mo) ? Les moteurs déjà installés seront remplacés.'))return;await api('engines_install',{force:true});tick()};
-async function loadConfig(){const c=await api('config');$('#c-dir').value=c.models_dir;$('#c-llama').value=c.llama_exe;$('#c-sd').value=c.sd_exe;$('#c-upd').value=c.update_source||''}
-$('#save').onclick=async()=>{try{await api('save_config',{models_dir:$('#c-dir').value,llama_exe:$('#c-llama').value,sd_exe:$('#c-sd').value,update_source:$('#c-upd').value});updateCheck(false);await say('Enregistré.');await loadModels();tick()}catch(e){await say(e.message)}};
+async function loadConfig(){const c=await api('config');$('#c-dir').value=c.models_dir;$('#c-llama').value=c.llama_exe;$('#c-sd').value=c.sd_exe;$('#c-upd').value=c.update_source||'';$('#c-ram').value=c.max_ram_gb||0;try{const h=(await api('status')).hw||{};if(h.ram_total)$('#c-ramhint').textContent=`Ton PC a ${size(h.ram_total)} de RAM. Les modèles trop gros pour ce plafond sont refusés, et si un moteur le dépasse il est ralenti.`}catch{}}
+$('#save').onclick=async()=>{try{await api('save_config',{models_dir:$('#c-dir').value,llama_exe:$('#c-llama').value,sd_exe:$('#c-sd').value,update_source:$('#c-upd').value,max_ram_gb:parseFloat($('#c-ram').value)||0});updateCheck(false);await say('Enregistré.');await loadModels();tick()}catch(e){await say(e.message)}};
 
 /* ---------- Animation de démarrage : Coco surfe au soleil couchant ---------- */
 // Dessin 2D simple à 30 images par seconde au maximum, entièrement arrêté après l'intro.

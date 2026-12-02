@@ -243,13 +243,16 @@ impl Runner {
 }
 
 /// "a ,b,, a\n c " -> "a, b, c" : espaces nettoyés, doublons retirés.
+/// Les virgules DANS une parenthèse de poids `(a, b:1.2)` ne coupent pas le tag ; les poids sont ensuite écrits
+/// sous forme explicite (voir `weights`). Aucun mot n'est filtré.
 pub fn clean_tags(raw: &str) -> String {
     let mut seen = std::collections::HashSet::new();
-    raw.split([',', '\n'])
+    let joined = crate::weights::split_tags(raw).into_iter()
         .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|t| !t.is_empty() && seen.insert(t.to_lowercase()))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    crate::weights::normalize(&joined)
 }
 
 /// Nom d'image généré par l'application, et rien d'autre.

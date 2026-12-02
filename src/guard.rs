@@ -25,6 +25,14 @@ pub fn decide(slowed: bool, engine: u64, total: u64, available: u64) -> bool {
     }
 }
 
+/// Plafond choisi par l'utilisateur (`cap` en octets, 0 = pas de plafond) : vrai si le moteur le dépasse.
+/// Une fois ralenti, on ne se détend qu'en dessous de 95 % du plafond (évite le clignotement).
+pub fn over_cap(slowed: bool, engine: u64, cap: u64) -> bool {
+    if cap == 0 { return false; }
+    let limit = if slowed { cap as f64 * 0.95 } else { cap as f64 };
+    engine as f64 > limit
+}
+
 /// Met le processus en pause (`stop = true`) ou le reprend (`stop = false`).
 #[cfg(unix)]
 pub fn set_paused(pid: u32, stop: bool) {
@@ -53,6 +61,14 @@ mod tests {
     use super::*;
     const G: u64 = 1 << 30;
 
+    #[test]
+    fn user_cap_slows_only_above_the_limit() {
+        assert!(!over_cap(false, 9 * G, 0)); // 0 = pas de plafond
+        assert!(!over_cap(false, 4 * G, 4 * G));
+        assert!(over_cap(false, 5 * G, 4 * G));
+        assert!(over_cap(true, 4_200_000_000, 4 * G)); // reste ralenti près du plafond
+        assert!(!over_cap(true, 3 * G, 4 * G));
+    }
     #[test]
     fn normal_use_is_never_slowed() {
         assert!(!decide(false, 4 * G, 16 * G, 8 * G));

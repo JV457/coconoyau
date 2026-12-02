@@ -124,7 +124,7 @@ mod tests {
             ModelFile { name: "m-Q4.gguf".into(), parts: vec![("m-Q4.gguf".into(), 5)], size: 5, companion: false },
             ModelFile { name: "m-Q8.gguf".into(), parts: vec![("m-Q8-00001-of-00002.gguf".into(), 4), ("m-Q8-00002-of-00002.gguf".into(), 4)], size: 8, companion: false },
         ];
-        let local = |files: &[&str]| LocalModel { name: "o__r/x".into(), files: files.iter().map(|s| s.to_string()).collect(), size: 0, partial: false, mmproj: None, vision: false };
+        let local = |files: &[&str]| LocalModel { name: "o__r/x".into(), files: files.iter().map(|s| s.to_string()).collect(), size: 0, partial: false, mmproj: None, vision: false, helper: false };
         assert_eq!(find_remote(&remote, "o__r", &local(&["o__r/m-Q4.gguf"])).unwrap().name, "m-Q4.gguf");
         assert_eq!(find_remote(&remote, "o__r", &local(&["o__r/m-Q8-00001-of-00002.gguf", "o__r/m-Q8-00002-of-00002.gguf"])).unwrap().size, 8);
         assert!(find_remote(&remote, "o__r", &local(&["o__r/autre.gguf"])).is_none());

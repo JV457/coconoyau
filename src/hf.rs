@@ -95,7 +95,7 @@ pub fn split_part(path: &str) -> Option<(String, u32)> {
 pub fn is_companion(path: &str) -> bool {
     let p = path.to_lowercase();
     let file = p.rsplit('/').next().unwrap_or(&p);
-    const DIRS: [&str; 6] = ["unet/", "vae/", "text_encoder", "transformer/", "safety_checker/", "controlnet/"];
+    const DIRS: [&str; 8] = ["unet/", "vae/", "text_encoder", "transformer/", "safety_checker/", "controlnet/", "loras/", "lora/"];
     // Encodeurs de texte (T5, CLIP, Qwen-VL…) : des pièces d'un modèle d'image, pas une image à elles seules.
     file.contains("textencoder") || file.contains("text-encoder") || file.contains("text_encoder") || file.contains("t5xxl") || file.contains("clip_l") || file.contains("clip_g")
         || file.contains("mmproj") || file.starts_with("ae.") || file.contains("vae") || file.contains("lora")
@@ -229,7 +229,7 @@ impl Hf {
         let flavor = if kind.ends_with("abliterated") { Some("abliterated") } else if kind.ends_with("uncensored") { Some("uncensored") } else { None };
         let base = match kind {
             k if k.starts_with("vision") => "vision",
-            k if k.starts_with("image-") && flavor.is_some() => "image-gguf",
+            k if k.starts_with("image-") && flavor.is_some() => "image-all",
             "abliterated" | "uncensored" => "text",
             k => k,
         };
@@ -247,7 +247,10 @@ impl Hf {
             models.retain(|m| flavor_matches(m, w));
         }
         // Un encodeur de texte ou un LoRA seul ne crée pas d'image : on ne les propose pas dans les listes d'images « abliterated / uncensored ».
-        if base == "image-gguf" && flavor.is_some() { models.retain(|m| !is_image_addon(m)); }
+        // On garde ceux qui contiennent un fichier chargeable (GGUF ou safetensors) : un dépôt « diffusers » seul (dossiers unet/vae…) ne se lance pas.
+        if base.starts_with("image") && flavor.is_some() {
+            models.retain(|m| !is_image_addon(m) && m.tags.iter().any(|t| matches!(t.to_lowercase().as_str(), "gguf" | "safetensors")));
+        }
         // La liste « texte » ne contient pas d'images.
         if base == "text" && flavor.is_some() { models.retain(|m| m.pipeline_tag.as_deref() != Some("text-to-image")); }
         // Recherche de texte : on retire les modèles que le chat ne peut pas lancer.
@@ -351,6 +354,17 @@ mod tests {
         assert!(!chat_capable(Some("text-to-speech")));
         assert!(chat_capable(Some("image-text-to-text")) && chat_capable(Some("text-generation")) && chat_capable(None));
     }
+    #[test]
+    fn image_flavor_lists_keep_loadable_safetensors_models() {
+        let m = |id: &str, tags: &[&str]| Model { id: id.into(), downloads: 0, likes: 0, created_at: String::new(), pipeline_tag: None, tags: tags.iter().map(|t| t.to_string()).collect() };
+        // Les modèles .safetensors (Flux, SD…) doivent apparaître, pas seulement les GGUF de Qwen.
+        let ok = |m: &Model| !is_image_addon(m) && m.tags.iter().any(|t| matches!(t.to_lowercase().as_str(), "gguf" | "safetensors"));
+        assert!(ok(&m("lustlyai/Flux_Lustly.ai_Uncensored_nsfw_v1", &["diffusers", "safetensors"])));
+        assert!(ok(&m("abenzerps/Qwen-Image-2.1-Uncensored-GGUF", &["gguf"])));
+        assert!(!ok(&m("imagepipeline/flux_uncensored_nsfw_v2", &["diffusers"])));
+        assert!(!ok(&m("ponpoke/flux2-klein-9b-uncensored-text-encoder", &["safetensors"])));
+    }
+
     #[test]
     fn repo_names_and_links() {
         assert!(valid_repo("unsloth/Qwen-GGUF"));

@@ -18,6 +18,8 @@ mod versions;
 mod guard;
 mod prompt;
 mod web;
+mod weights;
+mod import;
 #[cfg(not(feature = "dev-server"))]
 mod window;
 #[cfg(feature = "dev-server")]
@@ -45,9 +47,11 @@ struct Config {
     sd_exe: String,
     /// Où chercher les nouvelles versions : « proprietaire/depot » (GitHub) ou adresse d'un fichier JSON.
     update_source: String,
+    /// RAM maximale que l'appli et ses moteurs peuvent utiliser, en Go (0 = pas de plafond).
+    max_ram_gb: f64,
 }
 impl Default for Config {
-    fn default() -> Self { Config { models_dir: "./models".into(), llama_exe: String::new(), sd_exe: String::new(), update_source: String::new() } }
+    fn default() -> Self { Config { models_dir: "./models".into(), llama_exe: String::new(), sd_exe: String::new(), update_source: String::new(), max_ram_gb: 0.0 } }
 }
 
 /// Une demande /code : la cible est fixée au départ, les fichiers viennent de la réponse du modèle.
@@ -72,6 +76,7 @@ struct App {
     /// Avancement de l'installation automatique des moteurs.
     engines: Arc<Mutex<engines::EngineJob>>,
     update: Arc<Mutex<update::UpdateJob>>,
+    import: import::Shared,
 }
 
 #[derive(Deserialize, Default)]
@@ -103,18 +108,23 @@ struct Params {
     llama_exe: String,
     sd_exe: String,
     update_source: String,
+    max_ram_gb: f64,
 }
 
 fn kind_of(k: &str) -> Kind { if k.starts_with("image") { Kind::Image } else { Kind::Text } }
 
 impl App {
+    /// Plafond de RAM choisi, en octets (0 = aucun).
+    fn ram_cap(&self) -> u64 { (self.config.read().unwrap().max_ram_gb.max(0.0) * (1u64 << 30) as f64) as u64 }
+
     fn root(&self) -> PathBuf { PathBuf::from(&self.config.read().unwrap().models_dir) }
 
     fn machine(&self, ram: Ram, virt: bool) -> Machine {
         let s = self.hw.read().unwrap();
         let ssd = hardware::disk_for(&self.root()).and_then(|d| d.ssd) == Some(true);
         Machine {
-            ram_available: s.ram_available,
+            // Avec un plafond, la RAM « disponible » pour un modèle ne dépasse jamais ce plafond.
+            ram_available: match self.ram_cap() { 0 => s.ram_available, cap => s.ram_available.min(cap) },
             swap_free: s.swap_free,
             virt,
             disk_rate: if ssd { 450e6 } else { 100e6 },
@@ -270,6 +280,9 @@ impl App {
         let model = storage::scan(&root).into_iter().find(|m| m.name == p.name).ok_or("Modèle introuvable.")?;
         if model.name.ends_with(".mcz") { return Err("Le format ternaire .mcz n'est lisible par aucun moteur de discussion : il sert aux tests de compression.".into()); }
         if model.partial { return Err("Téléchargement incomplet.".into()); }
+        if model.helper {
+            return Err("Ce fichier est une pièce (LoRA, VAE ou encodeur de texte), pas un modèle complet : il ne se lance pas seul. Choisis le modèle principal du dépôt (le gros fichier du checkpoint).".into());
+        }
         let first = root.join(&model.files[0]);
         let mmproj = model.mmproj.as_ref().map(|m| root.join(m));
         // La vision ajoute le poids du fichier mmproj à la mémoire nécessaire.
@@ -581,6 +594,15 @@ impl App {
                 Ok(json!({ "ok": true }))
             }
             "open_folder" => self.open_folder(&p),
+            // Charge un .safetensors (ou tous ceux d'un dossier) du PC dans « Mes modèles ».
+            "import_local" => {
+                let path = p.folder.trim().trim_matches('"');
+                if path.is_empty() { return Err("Choisis un fichier ou un dossier.".into()); }
+                let free = hardware::disk_for(&self.root()).map(|d| d.free);
+                import::start(&self.import, self.root(), PathBuf::from(path), free)?;
+                Ok(json!({ "ok": true }))
+            }
+            "import_status" => Ok(json!(*self.import.lock().unwrap())),
             "browse" => Ok(json!({ "path": dialog::pick(p.kind == "file")? })),
             "code" => self.start_code(&p),
             "rewrite" => self.start_rewrite(&p),
@@ -609,6 +631,13 @@ impl App {
                     llama_exe: p.llama_exe.trim().trim_matches('"').into(),
                     sd_exe: p.sd_exe.trim().trim_matches('"').into(),
                     update_source: p.update_source.trim().trim_matches('"').into(),
+                    max_ram_gb: {
+                        let total = self.hw.read().unwrap().ram_total as f64 / (1u64 << 30) as f64;
+                        if !p.max_ram_gb.is_finite() || p.max_ram_gb < 0.0 { return Err("RAM maximale invalide.".into()); }
+                        if p.max_ram_gb > 0.0 && p.max_ram_gb < 1.0 { return Err("RAM maximale : 1 Go au minimum (ou 0 pour ne pas limiter).".into()); }
+                        if p.max_ram_gb > total { return Err(format!("Ton PC n'a que {total:.1} Go de RAM : choisis {total:.1} Go au maximum.")); }
+                        (p.max_ram_gb * 10.0).round() / 10.0
+                    },
                 };
                 std::fs::write(CONFIG_FILE, serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                 *self.config.write().unwrap() = new;
@@ -656,7 +685,8 @@ fn start_guard(app: &Arc<App>) {
                 last_check = Instant::now();
                 let engine = hardware::process_memory(pid).unwrap_or(0);
                 let (total, available) = { let h = app.hw.read().unwrap(); (h.ram_total, h.ram_available) };
-                slowed = guard::decide(slowed, engine, total, available);
+                let cap = app.ram_cap();
+                slowed = guard::decide(slowed, engine, total, available) || guard::over_cap(slowed, engine, cap);
                 app.slowed.store(slowed, Relaxed);
             }
             if slowed {
@@ -686,6 +716,7 @@ fn new_app() -> Arc<App> {
         slowed: Default::default(),
         engines: Default::default(),
         update: Default::default(),
+        import: Default::default(),
     });
     app.adopt_engines();
     start_guard(&app);

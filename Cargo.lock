@@ -190,7 +190,7 @@ checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
 name = "coconoyau"
-version = "2.8.0"
+version = "2.9.3"
 dependencies = [
  "half",
  "libc",
