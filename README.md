@@ -127,3 +127,6 @@ Une fenêtre propose « Mettre à jour / Plus tard / Ignorer cette version » ; 
 - **Charger un .safetensors** : onglet « Mes modèles » → « 📂 Charger un .safetensors » (ou « 📁 Charger un dossier » pour tous ceux d'un dossier). Le fichier est vérifié, puis lié (instantané) ou copié dans `models/local/`. L'original n'est pas touché.
 - **Poids** : `(tag:1.2)` ×1,2 ; `(tag)` ×1,1 ; `[tag]` ×0,91 ; imbriqué = multiplié. Réécrits en forme explicite avant d'être envoyés à stable-diffusion.cpp (`src/weights.rs`).
 - Aucun filtre de mots sur les prompts. Seul le reformulateur (modèle de texte) refuse les demandes concernant des mineurs.
+
+## Mises à jour sans « release »
+Si le dépôt n'a pas de release, l'appli lit `update.json` à la racine de la branche `main` (`{"version","url","notes","page"}`) ; `url` pointe vers `dist/CocoNoyau-Installer.exe` du dépôt. Le dépôt doit être public.

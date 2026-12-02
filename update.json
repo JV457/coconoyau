@@ -1,0 +1,6 @@
+{
+  "version": "2.9.8",
+  "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
+  "notes": "Recherche qui comprend les noms de dossiers locaux, images directement dans le chat, filtres Code, réglage de RAM maximale, import de .safetensors locaux, poids des tags, mise à jour des IA locales.",
+  "page": "https://github.com/JV457/coconoyau"
+}

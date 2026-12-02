@@ -72,6 +72,13 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     a > b
 }
 
+/// Fichier de version publié dans le dépôt (branche main) : sert quand aucune « release » GitHub n'existe.
+/// Même format que la source « adresse https » : {"version","url","notes","page"}.
+pub fn manifest_url(repo: &str) -> String {
+    let raw = std::env::var("GITHUB_RAW").unwrap_or_else(|_| "https://raw.githubusercontent.com".into());
+    format!("{}/{repo}/main/update.json", raw.trim_end_matches('/'))
+}
+
 fn github_api() -> String {
     std::env::var("GITHUB_ENDPOINT").unwrap_or_else(|_| "https://api.github.com".into()).trim_end_matches('/').to_string()
 }
@@ -113,10 +120,18 @@ pub fn check(hf: &Hf, source: &str) -> Result<Option<Info>, String> {
     let source = source.trim();
     if source.is_empty() { return Ok(None); }
     if is_repo(source) {
-        let mut res = hf.get(&format!("{}/repos/{source}/releases/latest", github_api()), None)
-            .map_err(|e| format!("Vérification impossible : {e}"))?;
-        let r: Release = res.body_mut().read_json().map_err(|e| format!("Réponse illisible : {e}"))?;
-        return Ok(Some(from_release(r)));
+        // 1) la dernière « release » GitHub ; 2) à défaut (aucune release, dépôt sans release), le fichier update.json du dépôt.
+        let release = hf.get(&format!("{}/repos/{source}/releases/latest", github_api()), None)
+            .map_err(|e| format!("Vérification impossible : {e}"))
+            .and_then(|mut res| res.body_mut().read_json::<Release>().map_err(|e| format!("Réponse illisible : {e}")));
+        return match release {
+            Ok(r) => Ok(Some(from_release(r))),
+            Err(first) => {
+                let mut res = hf.get(&manifest_url(source), None).map_err(|_| first.clone())?;
+                let m: Manifest = res.body_mut().read_json().map_err(|_| first)?;
+                Ok(Some(from_manifest(m)))
+            }
+        };
     }
     if !safe_url(source) { return Err("La source des mises à jour doit être « proprietaire/depot » ou une adresse https://".into()); }
     let mut res = hf.get(source, None).map_err(|e| format!("Vérification impossible : {e}"))?;
@@ -192,6 +207,11 @@ mod tests {
         assert!(!is_repo("coco") && !is_repo("a/b/c") && !is_repo("a/ b") && !is_repo("https://x.fr/a"));
         assert!(safe_url("https://x.fr/a.exe") && safe_url("http://127.0.0.1:1/a"));
         assert!(!safe_url("http://evil.fr/a.exe") && !safe_url("file:///c:/a.exe") && !safe_url("ftp://x/a"));
+    }
+
+    #[test]
+    fn manifest_url_points_to_update_json_on_main() {
+        assert_eq!(manifest_url("JV457/coconoyau"), "https://raw.githubusercontent.com/JV457/coconoyau/main/update.json");
     }
 
     #[test]
