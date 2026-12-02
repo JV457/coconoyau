@@ -221,7 +221,8 @@ impl Hf {
         match res.status().as_u16() {
             200 | 206 => Ok(res),
             401 | 403 => Err("Accès refusé ou dépôt introuvable : vérifie le nom (auteur/modèle). Si le modèle est protégé, accepte ses conditions sur huggingface.co et définis HF_TOKEN.".into()),
-            404 => Err("Introuvable sur Hugging Face.".into()),
+            404 if url.starts_with(&format!("{}/", self.base)) => Err("Introuvable sur Hugging Face.".into()),
+            404 => Err(format!("Introuvable (HTTP 404) sur {}.", url.split('/').nth(2).unwrap_or("le serveur"))),
             429 => Err("Trop de requêtes : attends quelques minutes.".into()),
             c => Err(format!("Hugging Face a répondu HTTP {c}.")),
         }

@@ -127,6 +127,9 @@ pub fn check(hf: &Hf, source: &str) -> Result<Option<Info>, String> {
         return match release {
             Ok(r) => Ok(Some(from_release(r))),
             Err(first) => {
+                let first = if first.contains("404") {
+                    format!("Aucune version trouvée pour {source} : GitHub répond « introuvable ». Le dépôt est probablement encore privé : passe-le en public (GitHub → Settings → Danger Zone → Change visibility), ou vérifie le nom dans Réglages.")
+                } else { first };
                 let mut res = hf.get(&manifest_url(source), None).map_err(|_| first.clone())?;
                 let m: Manifest = res.body_mut().read_json().map_err(|_| first)?;
                 Ok(Some(from_manifest(m)))
