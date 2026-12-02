@@ -38,7 +38,12 @@ struct Entry {
     lfs: Option<Lfs>,
 }
 #[derive(Deserialize)]
-struct Lfs { size: u64 }
+struct Lfs {
+    size: u64,
+    /// Empreinte SHA-256 du fichier : change dès que le contenu change.
+    #[serde(default)]
+    oid: Option<String>,
+}
 
 /// Un "modèle téléchargeable" : un fichier, ou toutes les parties d'un GGUF découpé.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -259,11 +264,9 @@ impl Hf {
     }
 
     /// Liste les fichiers d'un dépôt avec leur taille exacte (gardé 5 min en cache).
-    pub fn files(&self, repo: &str) -> Result<Vec<ModelFile>, String> {
+    /// Liste brute des fichiers du dépôt : (chemin, taille, empreinte SHA-256 si le fichier est un LFS).
+    fn tree(&self, repo: &str) -> Result<Vec<(String, u64, Option<String>)>, String> {
         if !valid_repo(repo) { return Err("Nom de dépôt invalide.".into()); }
-        if let Some((t, f)) = self.cache.lock().unwrap().get(repo) {
-            if t.elapsed() < Duration::from_secs(300) { return Ok(f.clone()); }
-        }
         let mut url = Some(format!("{}/api/models/{repo}/tree/main?recursive=true", self.base));
         let mut all = Vec::new();
         for _page in 0..20 {
@@ -272,8 +275,24 @@ impl Hf {
             url = res.headers().get("link").and_then(|h| h.to_str().ok()).and_then(next_link)
                 .filter(|n| n.starts_with(&format!("{}/", self.base)));
             let page: Vec<Entry> = res.body_mut().read_json().map_err(|e| format!("Réponse illisible : {e}"))?;
-            all.extend(page.into_iter().filter(|e| e.kind == "file").map(|e| (e.path, e.lfs.map_or(e.size, |l| l.size))));
+            all.extend(page.into_iter().filter(|e| e.kind == "file").map(|e| match e.lfs { Some(l) => (e.path, l.size, l.oid), None => (e.path, e.size, None) }));
         }
+        Ok(all)
+    }
+
+    /// Fichiers du dépôt tels qu'ils sont MAINTENANT sur Hugging Face (sans cache) avec leurs empreintes : sert à détecter les mises à jour.
+    pub fn remote(&self, repo: &str) -> Result<(Vec<ModelFile>, BTreeMap<String, String>), String> {
+        let all = self.tree(repo)?;
+        let oids = all.iter().filter_map(|(p, _, o)| o.clone().map(|o| (p.clone(), o))).collect();
+        Ok((group_files(all.into_iter().map(|(p, s, _)| (p, s)).collect()), oids))
+    }
+
+    pub fn files(&self, repo: &str) -> Result<Vec<ModelFile>, String> {
+        if !valid_repo(repo) { return Err("Nom de dépôt invalide.".into()); }
+        if let Some((t, f)) = self.cache.lock().unwrap().get(repo) {
+            if t.elapsed() < Duration::from_secs(300) { return Ok(f.clone()); }
+        }
+        let all = self.tree(repo)?.into_iter().map(|(p, s, _)| (p, s)).collect();
         let grouped = group_files(all);
         let mut cache = self.cache.lock().unwrap();
         if cache.len() > 40 { cache.clear(); }

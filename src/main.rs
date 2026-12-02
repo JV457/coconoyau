@@ -14,6 +14,7 @@ mod runner;
 mod storage;
 mod engines;
 mod update;
+mod versions;
 mod guard;
 mod prompt;
 mod web;
@@ -334,6 +335,35 @@ impl App {
     }
 
     /// Dossier où sont rangés les moteurs téléchargés (à côté de l'application).
+    fn update_model(&self, p: &Params) -> Result<Value, String> {
+        if self.downloads.job.lock().unwrap().active { return Err("Un téléchargement est déjà en cours.".into()); }
+        if self.compressor.state.lock().unwrap().active { return Err("Attends la fin de la compression.".into()); }
+        let root = self.root();
+        let model = storage::scan(&root).into_iter().find(|m| m.name == p.name && !m.partial).ok_or("Modèle introuvable.")?;
+        let (repo, dir) = versions::split_repo(&model.name).ok_or("Ce modèle n'a pas été téléchargé depuis Hugging Face : pas de mise à jour possible.")?;
+        let (files, oids) = self.hf.remote(&repo)?;
+        let f = versions::find_remote(&files, &dir, &model).ok_or("Ce fichier n'existe plus sur Hugging Face.")?.clone();
+        let oid = f.parts.first().and_then(|p| oids.get(&p.0)).cloned();
+        let key = versions::key(&repo, &f);
+        // Un téléchargement interrompu de CETTE version reprend ; celui d'une version plus ancienne repart de zéro (il serait corrompu).
+        let pending_key = format!("pending:{key}");
+        if oid.is_some() && versions::load(&root).get(&pending_key) != oid.as_ref() {
+            for (part, _) in &f.parts {
+                if let Some(path) = storage::local_path(&root, &repo, part) {
+                    let mut s = path.into_os_string();
+                    s.push(".part");
+                    let _ = std::fs::remove_file(s);
+                }
+            }
+            versions::set(&root, &pending_key, oid.as_deref());
+        }
+        // Le modèle ne doit pas être ouvert par le moteur pendant qu'on le remplace (Windows verrouille le fichier).
+        self.runner.lock().unwrap().stop();
+        let record = oid.map(|o| (key, o));
+        self.downloads.start(self.hf.clone(), root, repo.clone(), format!("{repo}/{}", f.name), f.parts, true, record)?;
+        Ok(json!({ "ok": true }))
+    }
+
     /// Télécharge puis lance l'installateur de la dernière version. L'adresse vient de la source réglée, jamais de la fenêtre.
     fn install_update(&self) -> Result<Value, String> {
         if self.update.lock().unwrap().active { return Ok(json!({ "ok": true, "already": true })); }
@@ -498,9 +528,18 @@ impl App {
             "speedtest" => self.speed_test(&p),
             "download" => {
                 let file = self.find_file(&p)?;
-                self.downloads.start(self.hf.clone(), self.root(), p.repo.clone(), format!("{}/{}", p.repo, file.name), file.parts)?;
+                // On garde l'empreinte du fichier publié : elle permettra de voir plus tard s'il a changé.
+                let record = self.hf.remote(&p.repo).ok().and_then(|(_, oids)| {
+                    let oid = file.parts.first().and_then(|f| oids.get(&f.0)).cloned()?;
+                    Some((versions::key(&p.repo, &file), oid))
+                });
+                self.downloads.start(self.hf.clone(), self.root(), p.repo.clone(), format!("{}/{}", p.repo, file.name), file.parts, false, record)?;
                 Ok(json!({ "ok": true }))
             }
+            // Compare les IA téléchargées à Hugging Face (une requête par dépôt).
+            "models_check" => Ok(json!({ "models": versions::check(&self.hf, &self.root()) })),
+            // Télécharge la nouvelle version d'un modèle ; l'ancien fichier n'est remplacé qu'une fois le nouveau complet.
+            "model_update" => self.update_model(&p),
             "cancel" => { self.downloads.cancel(); Ok(json!({ "ok": true })) }
             "local" => {
                 let models = storage::scan(&self.root());

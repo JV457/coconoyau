@@ -122,10 +122,3 @@ Vérifié avec llama.cpp compilé sous Linux et un petit modèle aléatoire (34,
 Réglages → champ « Mises à jour » : `proprietaire/depot` (Releases GitHub, avec un fichier *Installer*.exe joint) ou l'adresse https d'un fichier
 `{"version":"2.8.0","url":"https://…/CocoNoyau-Installer.exe","notes":"…"}`. Vérification à chaque ouverture puis toutes les 30 min ; un bouton « 🔄 Mise à jour disponible » apparaît dans le menu. Source par défaut : JV457/coconoyau.
 Une fenêtre propose « Mettre à jour / Plus tard / Ignorer cette version » ; rien ne s'installe sans clic.
-
-## Dépôt et mises à jour
-- `Cargo.toml` : numéro de version de l'application (celui comparé par le bouton « Mise à jour »).
-- `installeur/` : code de l'installateur (les fichiers binaires — coconoyau.exe, WebView2Loader.dll, musique — ne sont pas versionnés).
-- Les versions sont publiées dans « Releases » (`publier.bat NUMERO`) avec `CocoNoyau-Installer.exe` et `CocoNoyau.zip`.
-- La tâche planifiée hebdomadaire pousse ses correctifs de sécurité sur la branche `maj-securite` (jamais directement sur `main`).
-- La clé privée de signature ne doit JAMAIS être ajoutée à ce dépôt.

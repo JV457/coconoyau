@@ -61,14 +61,15 @@ impl Downloader {
     pub fn cancel(&self) { self.cancel.store(true, Ordering::Relaxed); }
 
     /// Démarre un téléchargement en arrière-plan (un seul à la fois, pour ménager le PC).
-    pub fn start(self: &Arc<Self>, hf: Arc<Hf>, root: PathBuf, repo: String, label: String, parts: Vec<(String, u64)>) -> Result<(), String> {
+    pub fn start(self: &Arc<Self>, hf: Arc<Hf>, root: PathBuf, repo: String, label: String, parts: Vec<(String, u64)>, force: bool, record: Option<(String, String)>) -> Result<(), String> {
         let mut plan = Vec::new();
         for (name, size) in &parts {
             let dest = local_path(&root, &repo, name).ok_or("Nom de fichier refusé (chemin dangereux).")?;
             plan.push((name.clone(), *size, dest));
         }
+        // « force » : mise à jour d'un modèle déjà présent. Le fichier actuel est ignoré et reste en place jusqu'à la fin du nouveau.
         let have = |d: &Path, size: u64| {
-            if fs::metadata(d).is_ok_and(|m| m.len() == size) { size }
+            if !force && fs::metadata(d).is_ok_and(|m| m.len() == size) { size }
             else { fs::metadata(part_path(d)).map_or(0, |m| m.len().min(size)) }
         };
         let total: u64 = plan.iter().map(|p| p.1).sum();
@@ -85,23 +86,28 @@ impl Downloader {
         }
         self.cancel.store(false, Ordering::Relaxed);
         let me = self.clone();
+        let root2 = root.clone();
         std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&hf, &root, &repo, &plan)))
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&hf, &root, &repo, &plan, force)))
                 .unwrap_or_else(|_| Err("Erreur interne pendant le téléchargement.".into()));
             let mut job = me.job.lock().unwrap();
             job.active = false;
             job.eta_secs = None;
+            // L'empreinte du fichier publié est gardée seulement si tout est bien arrivé : elle sert à détecter les prochaines mises à jour.
+            if result.is_ok() {
+                if let Some((key, oid)) = &record { crate::versions::set(&root2, key, Some(oid)); crate::versions::set(&root2, &format!("pending:{key}"), None); }
+            }
             job.message = match result { Ok(()) => "Terminé ✔".into(), Err(e) => e };
         });
         Ok(())
     }
 
-    fn run(&self, hf: &Hf, root: &Path, repo: &str, plan: &[(String, u64, PathBuf)]) -> Result<(), String> {
+    fn run(&self, hf: &Hf, root: &Path, repo: &str, plan: &[(String, u64, PathBuf)], force: bool) -> Result<(), String> {
         let io = |e: std::io::Error| format!("Erreur disque/réseau : {e}. Relance pour reprendre.");
         let mut finished: u64 = 0;
         let mut buf = vec![0u8; 256 * 1024]; // petit tampon : peu de RAM utilisée
         for (name, size, dest) in plan {
-            if fs::metadata(dest).is_ok_and(|m| m.len() == *size) { finished += size; continue; }
+            if !force && fs::metadata(dest).is_ok_and(|m| m.len() == *size) { finished += size; continue; }
             fs::create_dir_all(dest.parent().ok_or("Chemin invalide")?).map_err(io)?;
             let part = part_path(dest);
             let mut have = fs::metadata(&part).map_or(0, |m| m.len());

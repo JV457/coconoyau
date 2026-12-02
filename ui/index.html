@@ -158,7 +158,7 @@ label.check{display:flex;align-items:flex-start}
 
 <section id="t-local" class="view hide"><div>
  <h2>Mes modèles</h2>
- <div class="row card"><div class="grow" id="used"></div><button id="refresh">Actualiser</button><button id="openmodels">Ouvrir le dossier</button></div>
+ <div class="row card"><div class="grow" id="used"></div><button id="chkmodels" title="Compare tes IA à leur version sur Hugging Face">🔄 Chercher les mises à jour des IA</button><button id="refresh">Actualiser</button><button id="openmodels">Ouvrir le dossier</button></div>
  <div id="locals"></div>
 </div></section>
 
@@ -477,6 +477,7 @@ function render(s){
   $('#dlname').textContent=d.label;$('#dlbar').style.width=pc+'%';$('#dlstop').classList.toggle('hide',!d.active);
   $('#dlinfo').textContent=`${pc.toFixed(1)} % · ${size(d.done)} / ${size(d.total)}`+(d.active&&d.speed?` · ${size(d.speed)}/s · ⏱ reste ${dur(d.eta_secs||0)}`:'')+' · '+d.message;
   if(wasDownloading&&!d.active){loadModels().catch(()=>{});if(view==='local')loadLocal().catch(()=>{})}
+  if(wasDownloading&&!d.active&&/Terminé/.test(d.message||'')){checkModels(false);loadModels().catch(()=>{})}
   if(wasDownloading&&!d.active&&!/^Erreur|annul/i.test(d.message||'')&&dlNext.length){const n=dlNext.shift();api('download',n).catch(e=>say(e.message))}
   wasDownloading=d.active}
  renderZip(s.compress);renderEngines(s.engines);updateProgress(s.update);
@@ -866,6 +867,9 @@ async function loadLocal(){
   if(usable(m))row.append(button('💬 Discuter',async()=>start('text')),button('🖼 Créer des images',async()=>start('image')));
   if(!m.partial&&/\.(gguf|mcz)$/i.test(m.name))row.append(button('🗜 Compresser / tester',()=>compressMenu(m.name)));
   row.append(button('🗑 Supprimer',async()=>{if(!await ask(`Supprimer définitivement « ${m.name} » (${size(m.size)}) de ton PC ?`))return;await api('delete',{name:m.name});await loadLocal();await loadModels()},'del'));
+  const st=modelStatus[m.name];
+  if(st?.status==='update')row.prepend(el('div','🔄 Nouvelle version disponible ('+(st.local_size===st.remote_size?'contenu modifié, même taille : '+size(st.remote_size):size(st.local_size)+' → '+size(st.remote_size))+')','yellow'),button('⬆ Mettre à jour',()=>updateModel(m,st),'go'));
+  else if(st?.status==='ok')c.append(el('div','✔ À jour','green'));
   if(usable(m)){
    const cat=document.createElement('select');cat.title='Catégorie mémoire de ce modèle';
    for(const[v,t]of[['','Mémoire : comme dans les Réglages'],['normal','Mémoire : Normale (plus rapide)'],['eco','Mémoire : Économie'],['ultra','Mémoire : Ultra-Économie (très vieux PC)']])cat.append(new Option(t,v));
@@ -882,6 +886,26 @@ async function compressMenu(name){
  const mode=await choose(`${short(name)}\n\nL'original est toujours conservé.`,choices);
  if(!mode)return;
  zipHidden='';await api('compress',{name,mode});tick()}
+// Mises à jour des IA : comparaison avec Hugging Face (empreinte et taille), ancien fichier gardé jusqu'à la fin du nouveau.
+let modelStatus={},modelsLast=0,checking=false;
+function drawUpdateBadge(){const n=Object.values(modelStatus).filter(x=>x.status==='update').length;
+ document.querySelector('aside [data-tab=local]').textContent='📦 Mes modèles'+(n?` · 🔄 ${n}`:'')}
+async function checkModels(manual){
+ if(checking)return;checking=true;const b=$('#chkmodels');if(manual&&b){b.disabled=true;b.textContent='Vérification…'}
+ try{
+  const r=await api('models_check');modelStatus=Object.fromEntries(r.models.map(x=>[x.name,x]));modelsLast=Date.now();
+  drawUpdateBadge();
+  const n=r.models.filter(x=>x.status==='update').length,u=r.models.filter(x=>x.status==='unknown').length;
+  if(!$('#t-local').classList.contains('hide')||manual)await loadLocal();
+  if(manual)await say(n?`${n} IA ont une nouvelle version : clique sur « Mettre à jour » sous chaque modèle.`:(r.models.length?'Toutes tes IA sont à jour.'+(u?` (${u} n'ont pas pu être vérifiées : connexion ou fichier retiré de Hugging Face.)`:''):'Aucune IA téléchargée depuis Hugging Face à vérifier.'));
+ }catch(e){if(manual)await say(e.message)}
+ finally{checking=false;if(b){b.disabled=false;b.textContent='🔄 Chercher les mises à jour des IA'}}}
+async function updateModel(m,st){
+ if(!await ask(`Mettre à jour « ${m.name} » ?\n\nLa nouvelle version (${size(st.remote_size)}) est téléchargée à côté ; l'ancienne reste en place jusqu'à la fin. Si ce modèle est en cours d'utilisation, il sera arrêté.`))return;
+ try{await api('model_update',{name:m.name});tick()}catch(e){await say(e.message)}}
+$('#chkmodels').onclick=()=>checkModels(true);
+// Vérification discrète : 20 s après l'ouverture, puis toutes les 6 h (au plus une fois par heure).
+setTimeout(()=>checkModels(false),20000);setInterval(()=>{if(Date.now()-modelsLast>3600e3)checkModels(false)},30*60e3);
 $('#refresh').onclick=()=>loadLocal();
 $('#openmodels').onclick=()=>api('open_folder',{folder:'models'}).catch(e=>say(e.message));
 $('#openout').onclick=()=>api('open_folder',{folder:'outputs'}).catch(e=>say(e.message));
