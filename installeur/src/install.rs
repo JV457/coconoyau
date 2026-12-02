@@ -22,6 +22,9 @@ fn known(id: &GUID) -> Result<PathBuf, String> {
     }
 }
 
+/// Le raccourci du Bureau existe-t-il déjà ? (une mise à jour garde ce choix)
+pub fn desktop_link_exists() -> bool { known(&FOLDERID_Desktop).map(|d| d.join(LINK).exists()).unwrap_or(false) }
+
 pub fn install_dir() -> Result<PathBuf, String> { Ok(known(&FOLDERID_LocalAppData)?.join("Programs").join("CocoNoyau")) }
 
 fn shortcut(link: &Path, dir: &Path) -> Result<(), String> {
@@ -42,7 +45,7 @@ fn register(dir: &Path) -> Result<(), String> {
     let uninstall = format!("\"{}\" --uninstall", dir.join("desinstaller.exe").display());
     let values = [
         ("DisplayName", "CocoNoyau".to_string()),
-        ("DisplayVersion", "1.3.0".to_string()),
+        ("DisplayVersion", env!("CARGO_PKG_VERSION").to_string()),
         ("DisplayIcon", dir.join("coco.ico").display().to_string()),
         ("InstallLocation", dir.display().to_string()),
         ("UninstallString", uninstall),

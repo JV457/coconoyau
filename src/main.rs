@@ -381,10 +381,10 @@ impl App {
         Ok(json!({ "ok": true }))
     }
 
-    /// Source réglée, ou le dépôt officiel si le champ est vide.
+    /// Source des mises à jour : toujours le dépôt officiel (plus de champ à remplir).
+    /// Seule la variable d'environnement COCONOYAU_UPDATE_SOURCE (essais du développeur) peut la remplacer.
     fn update_source(&self) -> String {
-        let s = self.config.read().unwrap().update_source.trim().to_string();
-        if s.is_empty() { update::DEFAULT_SOURCE.into() } else { s }
+        match std::env::var("COCONOYAU_UPDATE_SOURCE") { Ok(s) if !s.trim().is_empty() => s.trim().to_string(), _ => update::DEFAULT_SOURCE.into() }
     }
 
     fn engines_dir() -> PathBuf { PathBuf::from("./engines") }
@@ -578,7 +578,7 @@ impl App {
                     models_dir: dir.into(),
                     llama_exe: p.llama_exe.trim().trim_matches('"').into(),
                     sd_exe: p.sd_exe.trim().trim_matches('"').into(),
-                    update_source: p.update_source.trim().trim_matches('"').into(),
+                    update_source: String::new(),
                     max_ram_gb: {
                         let total = self.hw.read().unwrap().ram_total as f64 / (1u64 << 30) as f64;
                         if !p.max_ram_gb.is_finite() || p.max_ram_gb < 0.0 { return Err("RAM maximale invalide.".into()); }

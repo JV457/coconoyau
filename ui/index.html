@@ -195,7 +195,6 @@ label.check{display:flex;align-items:flex-start}
   <label>Chemin de llama-server.exe (llama.cpp, pour le texte)<input id="c-llama"></label>
   <label>Chemin de sd-cli.exe ou sd.exe (stable-diffusion.cpp, pour les images)<input id="c-sd"></label>
   <label>RAM maximale utilisable, en Go (0 = pas de limite)<input id="c-ram" type="number" min="0" step="0.5" placeholder="0"></label><div class="mut" id="c-ramhint"></div>
-  <label>Mises à jour : dépôt GitHub « proprietaire/depot » ou adresse https d'un fichier de version (vide = dépôt officiel JV457/coconoyau)<input id="c-upd" placeholder="proprietaire/depot"></label>
   <p><button class="go" id="save">Enregistrer</button> <button id="updnow">🔄 Vérifier les mises à jour</button> <span class="mut" id="updver"></span></p>
   <p><button id="eng-install">⬇ Installer / mettre à jour les moteurs automatiquement</button></p>
   <div class="mut" id="cpuhint"></div>
@@ -864,8 +863,8 @@ function renderEngines(g){
  $('#engretry').classList.toggle('hide',!g.error)}
 $('#engretry').onclick=()=>api('engines_install',{}).then(tick).catch(e=>say(e.message));
 $('#eng-install').onclick=async()=>{if(!await ask('Télécharger et installer les moteurs llama.cpp et stable-diffusion.cpp (environ 50 Mo) ? Les moteurs déjà installés seront remplacés.'))return;await api('engines_install',{force:true});tick()};
-async function loadConfig(){const c=await api('config');$('#c-dir').value=c.models_dir;$('#c-llama').value=c.llama_exe;$('#c-sd').value=c.sd_exe;$('#c-upd').value=c.update_source||'';$('#c-ram').value=c.max_ram_gb||0;try{const h=(await api('status')).hw||{};if(h.ram_total)$('#c-ramhint').textContent=`Ton PC a ${size(h.ram_total)} de RAM. Les modèles trop gros pour ce plafond sont refusés, et si un moteur le dépasse il est ralenti.`}catch{}}
-$('#save').onclick=async()=>{try{await api('save_config',{models_dir:$('#c-dir').value,llama_exe:$('#c-llama').value,sd_exe:$('#c-sd').value,update_source:$('#c-upd').value,max_ram_gb:parseFloat($('#c-ram').value)||0});updateCheck(false);await say('Enregistré.');await loadModels();tick()}catch(e){await say(e.message)}};
+async function loadConfig(){const c=await api('config');$('#c-dir').value=c.models_dir;$('#c-llama').value=c.llama_exe;$('#c-sd').value=c.sd_exe;$('#c-ram').value=c.max_ram_gb||0;try{const h=(await api('status')).hw||{};if(h.ram_total)$('#c-ramhint').textContent=`Ton PC a ${size(h.ram_total)} de RAM. Les modèles trop gros pour ce plafond sont refusés, et si un moteur le dépasse il est ralenti.`}catch{}}
+$('#save').onclick=async()=>{try{await api('save_config',{models_dir:$('#c-dir').value,llama_exe:$('#c-llama').value,sd_exe:$('#c-sd').value,max_ram_gb:parseFloat($('#c-ram').value)||0});updateCheck(false);await say('Enregistré.');await loadModels();tick()}catch(e){await say(e.message)}};
 
 /* ---------- Animation de démarrage : Coco surfe au soleil couchant ---------- */
 // Dessin 2D simple à 30 images par seconde au maximum, entièrement arrêté après l'intro.
@@ -1019,7 +1018,7 @@ $('#updnow').onclick=()=>updateCheck(true);
 $('#updgo').onclick=async()=>{
  if(!upd)return;
  if(!upd.url){if(upd.page)window.open(upd.page,'_blank');updClose();return}
- const sure=await ask('Mettre à jour vers la version '+upd.latest+' ?\n\nL\'installateur est téléchargé, puis lancé : CocoNoyau se ferme pendant l\'installation (les moteurs en cours sont arrêtés).');
+ const sure=await ask('Mettre à jour vers la version '+upd.latest+' ?\n\nLa mise à jour est téléchargée puis installée toute seule : CocoNoyau se ferme quelques secondes et se rouvre tout seul. Tes modèles, images et réglages ne sont pas touchés.');
  if(!sure)return;
  $('#updgo').disabled=$('#updlater').disabled=$('#updskip').disabled=true;$('#updbar').classList.remove('hide');$('#updinfo').textContent='Démarrage…';
  try{await api('update_install')}catch(e){$('#updgo').disabled=$('#updlater').disabled=$('#updskip').disabled=false;$('#updbar').classList.add('hide');await say(e.message)}};
@@ -1029,7 +1028,7 @@ function updateProgress(u){
  if(u.error){$('#updinfo').textContent='⚠ '+u.error;$('#updgo').disabled=$('#updlater').disabled=$('#updskip').disabled=false;return}
  if(u.active||u.launched){
   const pc=u.total?100*u.done/u.total:0;$('#updbar>i').style.width=(u.launched?100:pc)+'%';
-  $('#updinfo').textContent=u.launched?'Installateur lancé : CocoNoyau se ferme…':`${u.message} ${u.total?pc.toFixed(0)+' % · '+size(u.done)+' / '+size(u.total):''}`;
+  $('#updinfo').textContent=u.launched?'Installation en cours : CocoNoyau se ferme puis se rouvre tout seul…':`${u.message} ${u.total?pc.toFixed(0)+' % · '+size(u.done)+' / '+size(u.total):''}`;
   if(u.launched&&!updQuit){updQuit=true;setTimeout(()=>api('quit').catch(()=>{}),800)}}}
 // Vérification à chaque ouverture, puis toutes les 30 minutes, et au retour dans la fenêtre (au plus une fois toutes les 10 minutes).
 let updLast=0;const updAuto=()=>{if(Date.now()-updLast<600000)return;updLast=Date.now();updateCheck(false)};

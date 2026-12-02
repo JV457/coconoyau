@@ -18,7 +18,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let me = std::env::current_exe().unwrap_or_default();
     let installed = me.file_name().is_some_and(|n| n.eq_ignore_ascii_case("desinstaller.exe"));
-    let result = if args.iter().any(|a| a == "--uninstall-run") {
+    let result = if args.iter().any(|a| a == "--maj") {
+        update_in_place()
+    } else if args.iter().any(|a| a == "--uninstall-run") {
         window::run(true)
     } else if installed || args.iter().any(|a| a == "--uninstall") {
         // Un programme ne peut pas s'effacer lui-même : on continue depuis une copie temporaire.
@@ -31,6 +33,27 @@ fn main() {
         window::run(false)
     };
     if let Err(e) = result { window::message(&e); }
+}
+
+/// Mise à jour lancée par CocoNoyau (« --maj ») : pas de fenêtre ni de clic. On attend que CocoNoyau se ferme
+/// (Windows interdit de remplacer un programme ouvert), on remplace les fichiers, puis on rouvre CocoNoyau.
+/// Modèles, images et réglages ne sont jamais touchés ; le choix du raccourci Bureau est gardé.
+#[cfg(windows)]
+fn update_in_place() -> Result<(), String> {
+    let desktop = install::desktop_link_exists();
+    let icon = scene::icon_ico();
+    let mut tries = 0;
+    loop {
+        match install::install(desktop, &icon, None, |_, _| {}) {
+            Ok(()) => break,
+            Err(e) if tries >= 120 => return Err(format!("La mise à jour n'a pas pu être installée : {e}")),
+            Err(_) => { tries += 1; std::thread::sleep(std::time::Duration::from_millis(500)); }
+        }
+    }
+    let dir = install::install_dir()?;
+    std::process::Command::new(dir.join("coconoyau.exe")).current_dir(&dir).spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Mise à jour installée, mais CocoNoyau n'a pas pu se rouvrir : {e}. Ouvre-le depuis le menu Démarrer. ({e})"))
 }
 
 /// Hors Windows : enregistre des images de l'animation pour la contrôler.

@@ -195,8 +195,9 @@ pub fn download_and_launch(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Resu
         }
         let _ = std::fs::remove_file(&path);
         std::fs::rename(&part, &path).map_err(|e| format!("Écriture impossible : {e}"))?;
-        set(state, |s| s.message = "Lancement de l'installateur…".into());
-        std::process::Command::new(&path).spawn().map_err(|e| format!("Impossible de lancer l'installateur : {e}"))?;
+        set(state, |s| s.message = "Installation de la mise à jour…".into());
+        // « --maj » : installation directe, sans fenêtre à valider ; l'installateur attend la fermeture de CocoNoyau, remplace les fichiers, puis le rouvre.
+        std::process::Command::new(&path).arg("--maj").spawn().map_err(|e| format!("Impossible de lancer l'installateur : {e}"))?;
         Ok(())
     })();
     match result {
