@@ -4,14 +4,12 @@
 name: Compiler et signer
 on:
   workflow_dispatch:        # lancé à la main : onglet Actions > Compiler et signer > Run workflow
-  push:
-    tags: ['v*']
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write       # pour déposer l'installateur signé dans le dépôt et créer la Release
       actions: read
     steps:
       - uses: actions/checkout@v4
@@ -77,3 +75,25 @@ jobs:
       - name: Garder le résultat
         uses: actions/upload-artifact@v4
         with: { name: CocoNoyau-signe, path: signe/installateur/CocoNoyau-Installer.exe }
+
+      # --- Publication : l'installateur SIGNÉ devient la nouvelle version (dépôt + Release + bouton de mise à jour) ---
+      - name: Publier la version signée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          # Explication de cette version : sa section dans RELEASES.md
+          awk -v v="## $VER " 'index($0,v)==1{f=1;next} /^## /{f=0} f' RELEASES.md > notes.md
+          [ -s notes.md ] || echo "Version $VER. Voir RELEASES.md." > notes.md
+          cp signe/installateur/CocoNoyau-Installer.exe dist/CocoNoyau-Installer.exe
+          python3 - "$VER" <<'PY'
+          import json,sys
+          j=json.load(open('update.json')); j['version']=sys.argv[1]
+          j['notes']=open('notes.md',encoding='utf-8').read().strip().replace('\n',' ')[:600]
+          json.dump(j,open('update.json','w'),ensure_ascii=False,indent=2)
+          PY
+          git config user.name "github-actions"; git config user.email "actions@github.com"
+          git add dist/CocoNoyau-Installer.exe update.json
+          git commit -m "Version $VER signée"
+          git push origin HEAD:${{ github.ref_name }}
+          gh release create "v$VER" signe/installateur/CocoNoyau-Installer.exe --title "CocoNoyau $VER" --notes-file notes.md
