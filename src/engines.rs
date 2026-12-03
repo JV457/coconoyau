@@ -49,7 +49,7 @@ struct Release {
 }
 
 /// Versions épinglées : utilisées seulement si l'API de GitHub ne répond pas (limite de requêtes, coupure…).
-const PINNED_LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12380/llama-b12380-bin-win-cpu-x64.zip";
+const PINNED_LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12948/llama-b12948-bin-win-cpu-x64.zip";
 const PINNED_SD: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-872-cc515a0/sd-master-cc515a0-bin-win-cpu-x64.zip";
 
 fn api() -> String {

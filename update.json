@@ -1,7 +1,7 @@
 {
-  "version": "2.9.13",
+  "version": "2.9.14",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Une mise à jour est maintenant détectée même si le numéro de version ne change pas (comparaison de l'empreinte du fichier). Voir RELEASES.md.",
+  "notes": "Mise à jour du moteur de texte llama.cpp (b12380 -> b12948) pour corriger un plantage au chargement avec certains modèles récents (erreur dflash/ctx_other). Voir RELEASES.md.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "d9e6714ddd3de7520ba1ac5d21b102ad69a7ba6b585d67013ce065b0ed9ea03e"
+  "exe_sha256": "48c0d660ee825a6d571851364a393f3a690ac8690388d6b1b4134d6d06207359"
 }

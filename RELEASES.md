@@ -3,6 +3,13 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.14 — 3 décembre 2026 : moteur de texte llama.cpp mis à jour (corrige un plantage)
+- **Pourquoi :** le patron a eu un plantage au chargement d'un modèle récent, avec l'erreur « dflash requires ctx_other to be set ». C'était une incompatibilité entre la version du moteur alors utilisée et ce modèle.
+- **Changé :** le moteur de secours intégré (utilisé seulement si GitHub ne répond pas lors de l'installation automatique) passe de la version b12380 à la version **b12948** de llama.cpp (3 décembre 2026). Cette chaîne de caractères « dflash »/« ctx_other » n'existe plus du tout dans le code source de cette nouvelle version : le bug semble corrigé ou son code a été retravaillé.
+- **Important à savoir :** CocoNoyau allait déjà chercher tout seul la toute dernière version du moteur sur GitHub à chaque installation (le numéro épinglé n'est qu'une version de secours, utilisée hors connexion). Ce correctif met donc surtout à jour cette version de secours, et garantit qu'une réinstallation complète utilisera la dernière version propre.
+- **Non testé en conditions réelles :** je n'ai pas pu lancer ce .exe Windows ici (environnement Linux, l'émulateur Wine disponible plante au démarrage pour une raison propre au bac à sable, pas au moteur). J'ai seulement vérifié : la présence de `llama-server.exe` dans l'archive téléchargée, la disparition totale du texte du bug dans le code source de la nouvelle version, et que les tests automatiques de CocoNoyau passent toujours. Dis-moi si le plantage revient.
+- Côté stable-diffusion.cpp (images) : la dernière version publiée par ses auteurs est toujours celle déjà utilisée (16 septembre 2026) ; rien à changer.
+
 ## 2.9.13 — 3 décembre 2026 : une correction est détectée même sans nouveau numéro
 - **Pourquoi :** le patron veut que CHAQUE mise à jour, même la plus insignifiante, soit détectée. Jusqu'ici, un correctif publié sous le même numéro de version passait inaperçu.
 - **Nouveau :** `update.json` contient maintenant l'empreinte (SHA-256) du programme publié. CocoNoyau calcule l'empreinte de son propre fichier : si elle diffère à numéro égal, il propose « Révision de la version X » (jamais de retour en arrière vers un numéro plus petit).
