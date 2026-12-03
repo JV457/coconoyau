@@ -1,3 +1,4 @@
+# Chaque changement, même minuscule, = un nouveau numéro de version (c'est le numéro qui fait détecter la mise à jour).
 # Compile CocoNoyau pour Windows sur GitHub, puis envoie les .exe à la SignPath Foundation pour la signature gratuite.
 # À activer APRÈS l'acceptation de la demande SignPath (voir SIGNATURE.md). Secrets à créer dans GitHub :
 #   SIGNPATH_API_TOKEN, et les variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG (Settings > Secrets and variables > Actions).
@@ -13,6 +14,15 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+
+      # Garde-fou : chaque version, même la plus minuscule, doit avoir un NOUVEAU numéro, sinon l'appli ne la détecterait pas.
+      - name: Vérifier le numéro de version
+        run: |
+          VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          VERI=$(grep -m1 '^version' installeur/Cargo.toml | cut -d'"' -f2)
+          [ "$VER" = "$VERI" ] || { echo "Version de l'appli ($VER) et de l'installateur ($VERI) différentes"; exit 1; }
+          git fetch --tags -q
+          if git rev-parse "v$VER" >/dev/null 2>&1; then echo "La version $VER existe déjà : augmente le numéro (même d'un seul chiffre)."; exit 1; fi
 
       - name: Outils de compilation Windows
         run: |
