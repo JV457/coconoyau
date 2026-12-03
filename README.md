@@ -130,3 +130,6 @@ Une fenêtre propose « Mettre à jour / Plus tard / Ignorer cette version » ; 
 
 ## Mises à jour sans « release »
 Si le dépôt n'a pas de release, l'appli lit `update.json` à la racine de la branche `main` (`{"version","url","notes","page"}`) ; `url` pointe vers `dist/CocoNoyau-Installer.exe` du dépôt. Le dépôt doit être public.
+
+## Licence et signature
+CocoNoyau est publié sous licence MIT (fichier `LICENSE`). La signature du code et la vie privée sont décrites dans `SIGNATURE.md`.

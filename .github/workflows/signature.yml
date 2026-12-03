@@ -1,0 +1,79 @@
+# Compile CocoNoyau pour Windows sur GitHub, puis envoie les .exe à la SignPath Foundation pour la signature gratuite.
+# À activer APRÈS l'acceptation de la demande SignPath (voir SIGNATURE.md). Secrets à créer dans GitHub :
+#   SIGNPATH_API_TOKEN, et les variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG (Settings > Secrets and variables > Actions).
+name: Compiler et signer
+on:
+  workflow_dispatch:        # lancé à la main : onglet Actions > Compiler et signer > Run workflow
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Outils de compilation Windows
+        run: |
+          sudo apt-get update && sudo apt-get install -y mingw-w64 zip
+          rustup toolchain install stable --profile minimal -c rust-src
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Tests
+        run: |
+          cargo test --release
+          cd installeur && cargo test --release
+
+      - name: Compiler l'application
+        run: |
+          RUSTC_BOOTSTRAP=1 cargo build --release --target x86_64-pc-windows-gnu -Zbuild-std=std,panic_unwind
+          mkdir -p a-signer/app
+          cp target/x86_64-pc-windows-gnu/release/coconoyau.exe a-signer/app/
+
+      - name: Envoyer l'application à signer
+        id: up-app
+        uses: actions/upload-artifact@v4
+        with: { name: app-non-signee, path: a-signer/app }
+
+      - name: Signature de l'application (SignPath)
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: 'release-signing'
+          github-artifact-id: '${{ steps.up-app.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'signe/app'
+
+      - name: Compiler l'installateur avec l'application signée
+        run: |
+          cp signe/app/coconoyau.exe installeur/assets/coconoyau.exe
+          cp "$(find ~/.cargo/registry/src -path '*webview2-com-sys-*/x64/WebView2Loader.dll' | head -1)" installeur/assets/WebView2Loader.dll
+          cd installeur
+          RUSTC_BOOTSTRAP=1 cargo build --release --target x86_64-pc-windows-gnu -Zbuild-std=std,panic_abort
+          mkdir -p ../a-signer/installateur
+          cp target/x86_64-pc-windows-gnu/release/coco-installeur.exe ../a-signer/installateur/CocoNoyau-Installer.exe
+
+      - name: Envoyer l'installateur à signer
+        id: up-inst
+        uses: actions/upload-artifact@v4
+        with: { name: installateur-non-signe, path: a-signer/installateur }
+
+      - name: Signature de l'installateur (SignPath)
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: 'release-signing'
+          github-artifact-id: '${{ steps.up-inst.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'signe/installateur'
+
+      - name: Garder le résultat
+        uses: actions/upload-artifact@v4
+        with: { name: CocoNoyau-signe, path: signe/installateur/CocoNoyau-Installer.exe }
