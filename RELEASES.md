@@ -3,6 +3,12 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.13 — 3 décembre 2026 : une correction est détectée même sans nouveau numéro
+- **Pourquoi :** le patron veut que CHAQUE mise à jour, même la plus insignifiante, soit détectée. Jusqu'ici, un correctif publié sous le même numéro de version passait inaperçu.
+- **Nouveau :** `update.json` contient maintenant l'empreinte (SHA-256) du programme publié. CocoNoyau calcule l'empreinte de son propre fichier : si elle diffère à numéro égal, il propose « Révision de la version X » (jamais de retour en arrière vers un numéro plus petit).
+- **Aussi :** le robot GitHub écrit cette empreinte tout seul à chaque publication.
+- **À savoir :** les anciennes versions (≤ 2.9.12) ne savent pas lire l'empreinte ; elles passent à 2.9.13 par le numéro, puis tout est détecté.
+
 ## 2.9.12 — 2 décembre 2026 : Réglages en sous-pages
 - **Pourquoi :** la page Réglages était devenue une longue liste où l'on se perdait.
 - **Nouveau :** six sous-pages (Texte, Images, Mémoire, Fichiers et moteurs, Apparence, Mises à jour).

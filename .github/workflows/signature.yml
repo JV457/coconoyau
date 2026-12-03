@@ -96,9 +96,10 @@ jobs:
           awk -v v="## $VER " 'index($0,v)==1{f=1;next} /^## /{f=0} f' RELEASES.md > notes.md
           [ -s notes.md ] || echo "Version $VER. Voir RELEASES.md." > notes.md
           cp signe/installateur/CocoNoyau-Installer.exe dist/CocoNoyau-Installer.exe
-          python3 - "$VER" <<'PY'
+          SHA=$(sha256sum signe/app/coconoyau.exe | cut -d' ' -f1)
+          python3 - "$VER" "$SHA" <<'PY'
           import json,sys
-          j=json.load(open('update.json')); j['version']=sys.argv[1]
+          j=json.load(open('update.json')); j['version']=sys.argv[1]; j['exe_sha256']=sys.argv[2]
           j['notes']=open('notes.md',encoding='utf-8').read().strip().replace('\n',' ')[:600]
           json.dump(j,open('update.json','w'),ensure_ascii=False,indent=2)
           PY

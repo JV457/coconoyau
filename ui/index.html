@@ -1026,13 +1026,13 @@ async function updateCheck(manual){
   $('#updver').textContent='Version installée : '+(i.current||'?');
   if(i.none){$('#updbtn').classList.add('hide');if(manual)await say('Indique d\'abord où publier les versions (Réglages, champ « Mises à jour »).');return}
   $('#updbtn').classList.toggle('hide',!i.available);
-  if(i.available)$('#updbtn').textContent='🔄 Mise à jour '+i.latest+' disponible';
+  if(i.available)$('#updbtn').textContent=i.rebuild?'🔄 Révision de la version '+i.latest+' disponible':'🔄 Mise à jour '+i.latest+' disponible';
   if(!i.available){if(manual)await say('CocoNoyau est à jour (version '+i.current+').');return}
   // « Ignorer cette version » : on ne redemande pas, sauf si la personne vérifie elle-même.
-  if(!manual&&store.get('updskip','')===i.latest)return;
+  const skipKey=i.latest+(i.rebuild?'#'+i.build:'');if(!manual&&store.get('updskip','')===skipKey)return;
   upd=i;
-  $('#updtitle').textContent='🔄 Nouvelle version '+i.latest+' disponible';
-  $('#updsub').textContent='Tu as la version '+i.current+'. Tes modèles et tes réglages sont conservés.';
+  $('#updtitle').textContent=i.rebuild?'🔄 Révision de la version '+i.latest+' disponible':'🔄 Nouvelle version '+i.latest+' disponible';
+  $('#updsub').textContent=(i.rebuild?'Même numéro de version ('+i.current+'), mais le programme a été corrigé. ':'Tu as la version '+i.current+'. ')+'Tes modèles et tes réglages sont conservés.';
   $('#updnotes').textContent=i.notes||'';$('#updnotes').classList.toggle('hide',!i.notes);
   $('#updbar').classList.add('hide');$('#updinfo').textContent='';
   $('#updgo').textContent=i.url?'Mettre à jour':'Ouvrir la page';$('#updgo').disabled=false;
@@ -1042,7 +1042,7 @@ async function updateCheck(manual){
  finally{updBusy=false}}
 $('#updbtn').onclick=()=>updateCheck(true);
 $('#updlater').onclick=updClose;
-$('#updskip').onclick=()=>{if(upd)store.set('updskip',upd.latest);updClose()};
+$('#updskip').onclick=()=>{if(upd)store.set('updskip',upd.latest+(upd.rebuild?'#'+upd.build:''));updClose()};
 $('#updnow').onclick=()=>updateCheck(true);
 $('#updgo').onclick=async()=>{
  if(!upd)return;

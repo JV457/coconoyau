@@ -1,11 +1,12 @@
 [package]
 name = "coconoyau"
-version = "2.9.12"
+version = "2.9.13"
 edition = "2021"
 description = "Chercher, verifier, telecharger et lancer des modeles d'IA en local"
 
 # Aucune de ces bibliotheques ne compile de code C/C++ sous Windows.
 [dependencies]
+sha2 = "0.10"
 tao = "0.38"                            # la fenêtre
 wry = "0.58"                            # affichage intégré au système (WebView2 sous Windows)
 tiny_http = { version = "0.12", optional = true } # tests automatiques uniquement

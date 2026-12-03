@@ -1,6 +1,7 @@
 {
-  "version": "2.9.12",
+  "version": "2.9.13",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Réglages en sous-pages (Texte, Images, Mémoire, Fichiers et moteurs, Apparence, Mises à jour). Nouveaux réglages : créativité du texte, instruction permanente, format d'image (portrait/paysage), graine, taille du texte, réduction des animations, mise à jour automatique.",
-  "page": "https://github.com/JV457/coconoyau"
+  "notes": "Une mise à jour est maintenant détectée même si le numéro de version ne change pas (comparaison de l'empreinte du fichier). Voir RELEASES.md.",
+  "page": "https://github.com/JV457/coconoyau",
+  "exe_sha256": "d9e6714ddd3de7520ba1ac5d21b102ad69a7ba6b585d67013ce065b0ed9ea03e"
 }

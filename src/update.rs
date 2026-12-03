@@ -27,6 +27,10 @@ pub struct Info {
     /// Fichier à télécharger (installateur). Vide : on ne propose que d'ouvrir la page.
     pub url: String,
     pub page: String,
+    /// Même numéro de version, mais fichier différent (correctif sans changement de numéro).
+    pub rebuild: bool,
+    /// Début de l'empreinte du fichier publié : sert à reconnaître cette révision précise.
+    pub build: String,
 }
 
 /// Avancement du téléchargement de la mise à jour.
@@ -56,6 +60,31 @@ struct Manifest {
     #[serde(default)] url: String,
     #[serde(default)] notes: String,
     #[serde(default)] page: String,
+    /// Empreinte SHA-256 de coconoyau.exe publié : détecte un changement même si le numéro est resté le même.
+    #[serde(default)] exe_sha256: String,
+}
+
+/// Empreinte SHA-256 de ce programme (calculée une seule fois, ~3 Mo lus : négligeable).
+fn own_sha256() -> Option<String> {
+    use sha2::{Digest, Sha256};
+    static CACHE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut f = File::open(std::env::current_exe().ok()?).ok()?;
+        let (mut h, mut buf) = (Sha256::new(), vec![0u8; 64 * 1024]);
+        loop { let n = f.read(&mut buf).ok()?; if n == 0 { break; } h.update(&buf[..n]); }
+        Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }).clone()
+}
+
+/// (mise à jour disponible, c'est une simple révision). Un numéro plus grand suffit ; sinon, à numéro égal,
+/// un fichier publié dont l'empreinte diffère du programme installé est aussi une mise à jour.
+/// Un numéro publié PLUS PETIT n'est jamais proposé (jamais de retour en arrière).
+pub fn decide(latest: &str, current: &str, published_sha: &str, own_sha: Option<&str>) -> (bool, bool) {
+    if is_newer(latest, current) { return (true, false); }
+    let same = !is_newer(current, latest) && !parse_version(latest).is_empty();
+    let (p, o) = (published_sha.trim().to_lowercase(), own_sha.unwrap_or("").to_lowercase());
+    let rebuild = same && p.len() == 64 && !o.is_empty() && p != o;
+    (rebuild, rebuild)
 }
 
 /// « v2.6.0 » ou « 2.6 » → [2, 6, 0]. Tout ce qui n'est pas un nombre est ignoré (« 2.7.0-beta » → [2,7,0]).
@@ -103,12 +132,14 @@ fn from_release(r: Release) -> Info {
         latest: r.tag_name.trim_start_matches(['v', 'V']).into(),
         notes: r.body.unwrap_or_default().chars().take(1200).collect(),
         url: if safe_url(&installer) { installer } else { String::new() }, page: r.html_url,
+        rebuild: false, build: String::new(),
     }
 }
 
 fn from_manifest(m: Manifest) -> Info {
+    let (available, rebuild) = decide(&m.version, CURRENT, &m.exe_sha256, own_sha256().as_deref());
     Info {
-        current: CURRENT.into(), available: is_newer(&m.version, CURRENT),
+        current: CURRENT.into(), available, rebuild, build: m.exe_sha256.chars().take(8).collect(),
         latest: m.version.trim_start_matches(['v', 'V']).into(), notes: m.notes.chars().take(1200).collect(),
         url: if safe_url(&m.url) { m.url } else { String::new() },
         page: if safe_url(&m.page) { m.page } else { String::new() },
@@ -223,6 +254,18 @@ mod tests {
     }
 
     #[test]
+    fn same_number_new_file_is_detected() {
+        let a = "a".repeat(64); let b = "b".repeat(64);
+        assert_eq!(decide("2.9.13", "2.9.12", "", None), (true, false));      // numéro plus grand
+        assert_eq!(decide("2.9.13", "2.9.13", &a, Some(&b)), (true, true));   // même numéro, fichier différent
+        assert_eq!(decide("2.9.13", "2.9.13", &a, Some(&a)), (false, false)); // identique : à jour
+        assert_eq!(decide("2.9.13", "2.9.13", "", Some(&b)), (false, false)); // pas d'empreinte publiée
+        assert_eq!(decide("2.9.12", "2.9.13", &a, Some(&b)), (false, false)); // jamais de retour en arrière
+        assert_eq!(decide("2.9.13", "2.9.13", &a.to_uppercase(), Some(&a)), (false, false));
+        assert_eq!(decide("2.9.13", "2.9.13", "pas-une-empreinte", Some(&b)), (false, false));
+    }
+
+    #[test]
     fn source_forms() {
         assert!(is_repo("coco/coconoyau") && is_repo("a-b/c_d.e"));
         assert!(!is_repo("coco") && !is_repo("a/b/c") && !is_repo("a/ b") && !is_repo("https://x.fr/a"));
@@ -258,7 +301,7 @@ mod tests {
         assert!(i.available);
         assert_eq!(i.latest, "99.0.0");
         assert_eq!(i.url, "https://x/CocoNoyau-Installer.exe");
-        let m = from_manifest(Manifest { version: "0.0.1".into(), url: "http://evil.fr/a.exe".into(), notes: String::new(), page: String::new() });
+        let m = from_manifest(Manifest { version: "0.0.1".into(), url: "http://evil.fr/a.exe".into(), notes: String::new(), page: String::new(), exe_sha256: String::new() });
         assert!(!m.available && m.url.is_empty());
     }
 }
