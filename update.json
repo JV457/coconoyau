@@ -1,7 +1,7 @@
 {
-  "version": "2.9.15",
+  "version": "2.9.16",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Correction : la version 2.9.15 proposait une fausse « révision disponible » en boucle à cause d'une empreinte incorrecte dans update.json (c'était celle de l'installateur, pas celle du programme). Empreinte corrigée. Voir RELEASES.md.",
+  "notes": "Corrige la fausse alerte de mise à jour qui bouclait sans fin sur la 2.9.15 (une empreinte SHA-256 incorrecte dans update.json, celle de l'installateur au lieu de celle du programme). Aucun autre changement. Voir RELEASES.md.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "3ffda1e8830310a6c53501328e84edc3d874dd91dd819522523ee68c89540189"
+  "exe_sha256": "fa52fc2c13dc80c7c542a76b0a3e1fee7b03725f3b7a651c0e1c19ee772249b1"
 }

@@ -3,10 +3,10 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
-## 2.9.15 (révision) — 5 décembre 2026 : correction d'une fausse alerte de mise à jour en boucle
-- **Bug :** en publiant la 2.9.15 (ci-dessous), j'ai calculé l'empreinte (SHA-256) du mauvais fichier : celle de l'**installateur**, au lieu de celle du **programme** (`coconoyau.exe`) une fois installé. Résultat : l'application comparait son empreinte réelle à une empreinte qui ne pouvait jamais correspondre, et proposait sans arrêt « Révision de la version 2.9.15 disponible », même juste après avoir installé cette même révision.
-- **Corrigé :** `update.json` contient maintenant la bonne empreinte (celle du programme réellement installé). La chaîne de fabrication automatique (`.github/workflows/signature.yml`) n'a pas ce bug — elle hache bien le bon fichier ; l'erreur venait uniquement de ce calcul fait à la main pour cette publication.
-- **À savoir :** si tu avais déjà cliqué sur « Mettre à jour » ou « Ignorer cette version » sur la fausse alerte, cette révision corrigée a une empreinte différente : elle sera proposée à nouveau normalement (c'est voulu, pour que tu aies la bonne empreinte).
+## 2.9.16 — 5 décembre 2026 : correction d'une fausse alerte de mise à jour en boucle
+- **Bug :** en publiant la 2.9.15 (ci-dessous), j'ai calculé l'empreinte (SHA-256) du mauvais fichier : celle de l'**installateur**, au lieu de celle du **programme** (`coconoyau.exe`) une fois installé. Résultat : l'application comparait son empreinte réelle à une empreinte qui ne pouvait jamais correspondre, et proposait sans arrêt « Révision de la version 2.9.15 disponible », même juste après avoir installé cette même révision — en boucle.
+- **Corrigé :** le patron a demandé un vrai nouveau numéro de version plutôt qu'une simple correction d'empreinte sous le même numéro, pour que la boucle s'arrête net. `update.json` pointe donc maintenant vers la version **2.9.16**, avec la bonne empreinte (celle du programme réellement installé).
+- **Aucun autre changement de code** par rapport à la 2.9.15 : seul le numéro de version et l'empreinte diffèrent. La chaîne de fabrication automatique (`.github/workflows/signature.yml`) n'a pas ce bug — elle hache bien le bon fichier ; l'erreur venait uniquement du calcul fait à la main lors de la publication de la 2.9.15.
 
 ## 2.9.15 — 5 décembre 2026 : ton message s'affiche toujours, même pour une image
 - **Pourquoi :** le patron a remarqué que lorsqu'on génère une image (ou autre chose), on ne revoit pas forcément clairement ce qu'on a écrit.
