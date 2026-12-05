@@ -3,6 +3,12 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.15 — 5 décembre 2026 : ton message s'affiche toujours, même pour une image
+- **Pourquoi :** le patron a remarqué que lorsqu'on génère une image (ou autre chose), on ne revoit pas forcément clairement ce qu'on a écrit.
+- **Changé :** avant, la description tapée pour une image n'apparaissait que comme une petite ligne grisée dans la carte de progression — jamais comme un vrai message. Maintenant, dès l'envoi, ton texte apparaît en haut comme une vraie bulle de discussion « moi », exactement comme pour une conversation en texte : il reste bien visible, même en rouvrant la conversation plus tard dans l'historique, même si la génération échoue.
+- **Toujours affiché en plus :** si la description est traduite en anglais avant d'être envoyée au moteur d'image, le prompt final réellement utilisé continue d'apparaître sous la barre de progression (« Prompt envoyé au moteur : … »).
+- **Non testé en conditions réelles :** comme toujours ici, je n'ai pas pu lancer le .exe Windows dans ce bac à sable Linux. J'ai vérifié le code JavaScript (syntaxe valide) et que les 67 tests automatiques de l'application passent toujours ; dis-moi si l'affichage ne te convient pas.
+
 ## 2.9.14 — 3 décembre 2026 : moteur de texte llama.cpp mis à jour (corrige un plantage)
 - **Pourquoi :** le patron a eu un plantage au chargement d'un modèle récent, avec l'erreur « dflash requires ctx_other to be set ». C'était une incompatibilité entre la version du moteur alors utilisée et ce modèle.
 - **Changé :** le moteur de secours intégré (utilisé seulement si GitHub ne répond pas lors de l'installation automatique) passe de la version b12380 à la version **b12948** de llama.cpp (3 décembre 2026). Cette chaîne de caractères « dflash »/« ctx_other » n'existe plus du tout dans le code source de cette nouvelle version : le bug semble corrigé ou son code a été retravaillé.

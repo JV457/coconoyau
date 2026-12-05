@@ -772,8 +772,13 @@ async function generateImage(description){
  const models=locals.filter(usable),model=models.find(m=>m.name===current&&kindOf(m.name)==='image');
  if(!model){await say('Choisis d\'abord un modèle d\'image en bas.');return}
  const set=imgSet(),textModel=models.find(m=>kindOf(m.name)==='text');
+ // Ton message (le prompt tapé) apparaît comme une vraie bulle de discussion, exactement comme pour le texte,
+ // pour qu'on le revoie toujours clairement, même en rouvrant la conversation plus tard.
+ const target=ensureChat(description),mine={role:'user',content:description,show:description};
+ target.messages.push(mine);saveChats();
+ $('#empty').classList.add('hide');$('#msgs').append(messageNode(mine));toBottom();
  const c=addCard('🖼 '+short(model.name)),status=el('div');
- c.append(el('div',description,'mut'),status);
+ c.append(status);
  loading={cancel:false};setBusy();
  let r;
  try{
@@ -785,8 +790,9 @@ async function generateImage(description){
  finally{loading=null;setBusy()}
  if(!r){c.remove();return}
  const info=el('div','Démarrage…'),bar=el('div',null,'bar'),fill=el('i');bar.append(fill);
- status.replaceChildren(el('div','Prompt : '+r.prompt,'mut'),info,bar);
- remember(model.name,'image');imgJob={file:r.file,status,info,bar,fill,prompt:r.prompt,chat:ensureChat(description)};setBusy();tick()}
+ // Si le modèle a traduit la description, on affiche le prompt final (anglais) réellement envoyé au moteur.
+ status.replaceChildren(el('div','Prompt envoyé au moteur : '+r.prompt,'mut'),info,bar);
+ remember(model.name,'image');imgJob={file:r.file,status,info,bar,fill,prompt:r.prompt,chat:target};setBusy();tick()}
 function updateImageCard(e){
  const j=imgJob;if(!j)return;
  const end=()=>{imgJob=null;setBusy()};
