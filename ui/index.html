@@ -155,6 +155,7 @@ body.calm *{animation:none!important;transition:none!important}
   </div>
  </form>
  <p class="mut">🟢🟡🔴 = compatibilité avec ton PC. ⭐ = fichier léger conseillé. Les vitesses et durées sont des <b>estimations</b>.</p>
+ <p class="mut">🎵 Tu cherches à faire de la musique ? Ce n'est pas ici : va dans l'onglet <b>Musique</b>, le modèle s'installe directement depuis là-bas.</p>
  <div id="results"></div>
 </div></section>
 
@@ -690,9 +691,14 @@ function direct(text){
  if(path)return{repo:path[1]+'/'+path[2],file:path[3]};
  return /^[\w.-]+\/[\w.-]+$/.test(t)?{repo:t,file:null}:null}
 let searchId=0;
+// Les modèles de musique ne sont jamais dans ces résultats (recherche Hugging Face générique) : leur
+// installation est spéciale (deux dépôts, dont un à licence à accepter), donc elle a son propre onglet.
+const MUSIC_WORDS=/musique|music|chanson|song|audio|stable[\s-]?audio|heartmula|ace[\s-]?step|soulx/i;
 $('#form').onsubmit=async ev=>{
  ev.preventDefault();const id=++searchId,kind=$('#kind').value,out=$('#results');
- open.clear();out.replaceChildren(el('div','Recherche…','mut'));
+ open.clear();
+ if(MUSIC_WORDS.test($('#q').value)){out.replaceChildren(el('div','🎵 La musique ne se cherche pas ici : va dans l\'onglet « Musique », le modèle (Stable Audio 3) s\'installe directement depuis là-bas.','mut'));return}
+ out.replaceChildren(el('div','Recherche…','mut'));
  try{
   const d=direct($('#q').value);
   if(d){const{c,box}=card({id:d.repo},kind);out.replaceChildren(c);await openRepo(d.repo,kind,box,d.file);return}

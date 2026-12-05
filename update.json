@@ -1,7 +1,7 @@
 {
-  "version": "2.9.18",
+  "version": "2.9.19",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Nouvel onglet Musique : crée de la musique à partir d'une description, avec Stable Audio 3 Small Music (installation d'un modèle, en plus du jeton Hugging Face à coller une seule fois). Voir RELEASES.md.",
+  "notes": "Petit correctif : la recherche de modèles (onglet « Chercher des modèles ») précise maintenant que la musique ne se trouve pas là, et redirige vers l'onglet Musique. Voir RELEASES.md.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "7ffc92be123e3f701e813e1b872feff34fab006929069d53eb9551d697365171"
+  "exe_sha256": "bb903a0ceab066b1e9dbdf90d8eda0dc290538b9870c328cc429bc547de62c24"
 }
