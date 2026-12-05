@@ -51,6 +51,9 @@ struct Release {
 /// Versions épinglées : utilisées seulement si l'API de GitHub ne répond pas (limite de requêtes, coupure…).
 const PINNED_LLAMA: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12948/llama-b12948-bin-win-cpu-x64.zip";
 const PINNED_SD: &str = "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-872-cc515a0/sd-master-cc515a0-bin-win-cpu-x64.zip";
+/// Moteur de musique (audio.cpp) : dépôt séparé, qui publie de vraies versions Windows (le dépôt
+/// d'origine, 0xShug0/audio.cpp, n'en publie aucune).
+const PINNED_AUDIO: &str = "https://github.com/kigner/audio.cpp-webui/releases/download/v0.7.7/audiocpp-core-cpu-win-x64-v0.7.7.zip";
 
 fn api() -> String {
     // GITHUB_ENDPOINT sert aux essais automatiques : il remplace api.github.com.
@@ -82,6 +85,14 @@ fn sd_source(hf: &Hf) -> (String, u64) {
     found.unwrap_or((PINNED_SD.into(), 0))
 }
 
+fn audio_source(hf: &Hf) -> (String, u64) {
+    let found = hf.get(&format!("{}/repos/kigner/audio.cpp-webui/releases/latest", api()), None).ok()
+        .and_then(|mut r| r.body_mut().read_json::<Release>().ok())
+        .and_then(|r| r.assets.iter().find(|a| a.name.starts_with("audiocpp-core-cpu-win") && a.name.ends_with(".zip"))
+            .map(|a| (a.browser_download_url.clone(), a.size)));
+    found.unwrap_or((PINNED_AUDIO.into(), 0))
+}
+
 /// Cherche un fichier de ce nom (avec ou sans .exe) dans un dossier et ses sous-dossiers.
 pub fn find_exe(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     let mut todo = vec![dir.to_path_buf()];
@@ -99,11 +110,15 @@ pub fn find_exe(dir: &Path, names: &[&str]) -> Option<PathBuf> {
 
 const LLAMA_NAMES: [&str; 2] = ["llama-server.exe", "llama-server"];
 const SD_NAMES: [&str; 4] = ["sd-cli.exe", "sd-cli", "sd.exe", "sd"];
+const AUDIO_NAMES: [&str; 2] = ["audiocpp_cli.exe", "audiocpp_cli"];
 
 /// Retrouve des moteurs déjà installés (sans rien télécharger).
 pub fn detect(dir: &Path) -> Found {
     Found { llama: find_exe(&dir.join("llama"), &LLAMA_NAMES), sd: find_exe(&dir.join("sd"), &SD_NAMES) }
 }
+
+/// Le moteur de musique se détecte à part : il ne s'installe que si l'utilisateur le demande (voir `install_audio`).
+pub fn detect_audio(dir: &Path) -> Option<PathBuf> { find_exe(&dir.join("audio"), &AUDIO_NAMES) }
 
 fn set(state: &Mutex<EngineJob>, f: impl FnOnce(&mut EngineJob)) { f(&mut state.lock().unwrap_or_else(|e| e.into_inner())) }
 
@@ -185,6 +200,17 @@ pub fn install(hf: &Hf, dir: &Path, want_llama: bool, want_sd: bool, state: &Mut
         found.sd = Some(exe);
     }
     Ok(found)
+}
+
+/// Installe le moteur de musique (audio.cpp), à part des deux autres : contrairement à
+/// llama.cpp et stable-diffusion.cpp, il n'est utile qu'à ceux qui veulent la musique.
+pub fn install_audio(hf: &Hf, dir: &Path, state: &Mutex<EngineJob>) -> Result<PathBuf, String> {
+    set(state, |s| *s = EngineJob { active: true, message: "Recherche de la dernière version…".into(), ..Default::default() });
+    let (url, _) = audio_source(hf);
+    one(hf, &url, &dir.join("audio"), state, "audio.cpp (musique)")?;
+    let exe = find_exe(&dir.join("audio"), &AUDIO_NAMES).ok_or("audiocpp_cli introuvable dans l'archive téléchargée.")?;
+    verify(&exe, "audio.cpp (musique)", "--family", state)?;
+    Ok(exe)
 }
 
 #[cfg(test)]

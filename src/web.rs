@@ -68,6 +68,10 @@ impl App {
         if let Some(name) = req.path.strip_prefix("/output/").filter(|n| get && runner::valid_image_name(n)) {
             return self.image_path(name).and_then(|p| std::fs::read(p).ok()).map_or_else(not_found, |d| file(d, "image/png", None));
         }
+        // Musiques créées : même principe, pour pouvoir les écouter et les télécharger.
+        if let Some(name) = req.path.strip_prefix("/song/").filter(|n| get && runner::valid_audio_name(n)) {
+            return self.audio_path(name).and_then(|p| std::fs::read(p).ok()).map_or_else(not_found, |d| file(d, "audio/wav", req.range));
+        }
         let Some(route) = req.path.strip_prefix("/api/").filter(|_| req.method == "POST" && req.from_ui) else { return not_found() };
         let result: Result<Value, String> = if req.body.len() > MAX_BODY {
             Err("Demande trop grosse (1 Mo maximum).".into())

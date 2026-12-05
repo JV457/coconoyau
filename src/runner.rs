@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 pub const LLM_PORT: u16 = 8081;
 const LOG: &str = "moteur.log";
 pub const OUTPUTS: &str = "./outputs/images";
+pub const OUTPUTS_AUDIO: &str = "./outputs/musique";
 
 fn strings(list: &[&str]) -> Vec<String> { list.iter().map(|s| s.to_string()).collect() }
 
@@ -107,7 +108,7 @@ pub fn parse_progress(log: &str, steps: u32) -> Option<(u32, f64)> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Mode { Chat, Image }
+pub enum Mode { Chat, Image, Audio }
 
 pub struct Task {
     pub mode: Mode,
@@ -163,6 +164,15 @@ pub struct ImageRequest<'a> {
     pub height: u32,
     pub steps: u32,
     /// None = graine au hasard ; un nombre = même image à chaque fois pour la même description.
+    pub seed: Option<i64>,
+}
+
+pub struct AudioRequest<'a> {
+    pub prompt: &'a str,
+    pub folder: &'a Path,
+    /// Durée demandée, en secondes.
+    pub duration: u32,
+    /// None = graine au hasard ; un nombre = même musique à chaque fois pour la même description.
     pub seed: Option<i64>,
 }
 
@@ -271,6 +281,35 @@ impl Runner {
         Ok(output)
     }
 
+    /// Lance `audiocpp_cli` (voir `engines::install`) pour écrire un fichier .wav.
+    /// `model` pointe directement sur le fichier .gguf ; audio.cpp trouve tout seul, dans le
+    /// même dossier, les petits fichiers d'accompagnement (encodeur de texte) installés à côté.
+    pub fn audio(&mut self, exe: &str, name: &str, model: &Path, req: AudioRequest, threads: usize, estimate: f64) -> Result<PathBuf, String> {
+        Self::check(exe)?;
+        self.stop(); // un seul moteur à la fois
+        std::fs::create_dir_all(req.folder).map_err(|e| format!("Dossier de sauvegarde inutilisable : {e}"))?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let folder = std::path::absolute(req.folder).map_err(|e| e.to_string())?;
+        let output = folder.join(format!("musique_{stamp}.wav"));
+        let mut args: Vec<String> = vec![
+            "--task".into(), "gen".into(),
+            "--family".into(), "stable_audio".into(),
+            "--model".into(), model.display().to_string(),
+            "--backend".into(), "cpu".into(),
+            "--text".into(), req.prompt.to_string(),
+            "--duration-seconds".into(), req.duration.to_string(),
+            "--out".into(), output.display().to_string(),
+            "--threads".into(), threads.to_string(),
+            // Libère la mémoire des étapes internes au fur et à mesure (voir compat::memory_needed) :
+            // sur un PC faible, c'est ce qui permet au modèle de tenir en mémoire.
+            "--session-option".into(), "stable_audio.mem_saver=true".into(),
+        ];
+        if let Some(seed) = req.seed { args.extend(["--request-option".into(), format!("seed={seed}")]); }
+        self.spawn(exe, &args)?;
+        self.task = Some(Task { mode: Mode::Audio, model: name.into(), started: Instant::now(), estimate, steps: 8, output: Some(output.clone()), ready: false, options: String::new(), ctx: req.duration, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry: None });
+        Ok(output)
+    }
+
     pub fn log_tail(max: u64) -> String {
         let Ok(mut f) = File::open(LOG) else { return String::new() };
         let len = f.metadata().map_or(0, |m| m.len());
@@ -297,6 +336,12 @@ pub fn clean_tags(raw: &str) -> String {
 /// Nom d'image généré par l'application, et rien d'autre.
 pub fn valid_image_name(name: &str) -> bool {
     name.strip_prefix("image_").and_then(|n| n.strip_suffix(".png"))
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Nom de musique généré par l'application, et rien d'autre.
+pub fn valid_audio_name(name: &str) -> bool {
+    name.strip_prefix("musique_").and_then(|n| n.strip_suffix(".wav"))
         .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 

@@ -9,7 +9,7 @@ const RAM_RESERVE: f64 = 0.8 * GB;
 pub const DISK_RESERVE: u64 = 1_073_741_824;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Text, Image }
+pub enum Kind { Text, Image, Audio }
 
 /// Niveau d'économie de RAM choisi dans les réglages.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -62,6 +62,8 @@ pub struct Verdict {
     pub image_secs: Option<(f64, f64)>,
     /// Texte : durée d'une réponse d'environ 300 mots-tokens.
     pub answer_secs: Option<(f64, f64)>,
+    /// Musique : durée de génération estimée (secondes), bornes basse/haute.
+    pub audio_secs: Option<(f64, f64)>,
 }
 
 pub fn is_thinking(name: &str) -> bool {
@@ -76,6 +78,8 @@ pub fn kv_ratio(ctx: u32) -> f64 {
 }
 
 /// Mémoire nécessaire. Au-delà de 8192 tokens, le cache grandit avec le contexte.
+/// `ctx` sert aussi de durée demandée (en secondes) pour la musique (`Kind::Audio`) : paramètre
+/// réutilisé plutôt qu'ajouté, pour ne pas changer la signature utilisée partout ailleurs.
 pub fn memory_needed(kind: Kind, size: u64, ctx: u32, name: &str, ram: Ram) -> u64 {
     let s = size as f64;
     let total = match kind {
@@ -90,6 +94,16 @@ pub fn memory_needed(kind: Kind, size: u64, ctx: u32, name: &str, ram: Ram) -> u
         Kind::Image => {
             let work = match image_family(name) { Family::Sd15 => 1.2, Family::Sdxl => 2.8, Family::Heavy => 4.0 };
             s * 1.15 + work * GB
+        }
+        Kind::Audio => {
+            // Mesure réelle (rapport interne de audio.cpp, Stable Audio 3 Small Music) : environ 3 Go de
+            // RAM de travail (poids + calcul) avec l'option « mem_saver » activée, pour 120 secondes générées.
+            // On suppose que ça grandit avec la durée demandée, et on garde une marge de sécurité
+            // (jamais en dessous de ce qui serait nécessaire pour 15 secondes), car le but est de ne
+            // jamais faire planter un PC déjà très juste en mémoire.
+            let duration = (ctx as f64).max(15.0);
+            let work = 1.0 + duration / 120.0 * 2.0;
+            s * 1.1 + work * GB
         }
     };
     total as u64
@@ -136,6 +150,19 @@ fn gpu_tps(size: u64) -> f64 {
     (150.0 * 0.6 / (size as f64 / GB).max(0.05)).min(150.0)
 }
 
+/// Estimation prudente (aucune mesure CPU réelle disponible pour l'instant, contrairement au
+/// texte et à l'image) : un modèle de diffusion pour la musique refait son calcul à chaque étape
+/// sur toute la durée demandée. On part d'un coût par seconde de musique et par étape, calé sur
+/// un processeur 4 cœurs AVX2, avec une fourchette large pour rester honnête sur l'incertitude.
+pub fn audio_time(m: &Machine, duration: f64, steps: u32) -> (f64, f64) {
+    let steps = (steps.max(1)) as f64;
+    let base_per_step_per_sec = 0.8;
+    let mut t = base_per_step_per_sec * steps * duration.max(1.0) * 4.0 / (m.cores.clamp(1, 16) as f64);
+    if !m.avx2 { t *= 2.5; }
+    if !m.avx { t *= 2.0; }
+    (t * 0.6, t * 2.0)
+}
+
 pub fn image_time(m: &Machine, name: &str, gpu: bool, steps: u32) -> (f64, f64) {
     let steps = steps as f64;
     let family = image_family(name);
@@ -158,10 +185,11 @@ pub fn evaluate(m: &Machine, kind: Kind, size: u64, ctx: u32, name: &str, downlo
     let vram = m.vram_free.unwrap_or(0);
     let vram_budget = (vram as f64 * 0.95) as u64;
 
-    // Où le modèle va-t-il être chargé ?
-    let (mode, budget) = if vram > 0 && need <= vram_budget {
+    // Où le modèle va-t-il être chargé ? La musique (audio.cpp) ne tourne ici qu'en version
+    // processeur : même avec une carte graphique, on reste en « CPU uniquement ».
+    let (mode, budget) = if kind != Kind::Audio && vram > 0 && need <= vram_budget {
         ("GPU", vram_budget)
-    } else if vram >= GB as u64 {
+    } else if kind != Kind::Audio && vram >= GB as u64 {
         ("GPU + CPU", ram_budget.saturating_add(vram_budget))
     } else {
         ("CPU uniquement", ram_budget)
@@ -173,7 +201,7 @@ pub fn evaluate(m: &Machine, kind: Kind, size: u64, ctx: u32, name: &str, downlo
     let virtual_ok = m.virt && mode == "CPU uniquement" && need > budget && need <= budget.saturating_add(swap_budget);
     let spill_secs = if virtual_ok { (need - budget) as f64 / m.disk_rate.max(20e6) } else { 0.0 };
 
-    let (mut tps, mut image_secs, mut answer_secs) = (None, None, None);
+    let (mut tps, mut image_secs, mut answer_secs, mut audio_secs) = (None, None, None, None);
     let thinking = kind == Kind::Text && is_thinking(name);
     match kind {
         Kind::Text => {
@@ -198,6 +226,10 @@ pub fn evaluate(m: &Machine, kind: Kind, size: u64, ctx: u32, name: &str, downlo
             let (lo, hi) = if virtual_ok { (lo * 3.0, hi * 6.0) } else { (lo, hi) }; // lecture disque en plus
             image_secs = Some(if mode == "GPU + CPU" { (lo * 0.4, hi) } else { (lo, hi) });
         }
+        Kind::Audio => {
+            // `ctx` sert de durée demandée en secondes (voir `memory_needed`) ; 8 étapes = réglage par défaut de Stable Audio 3.
+            audio_secs = Some(audio_time(m, ctx as f64, 8));
+        }
     }
 
     let disk_short = !downloaded && m.disk_free.is_some_and(|f| size.saturating_add(DISK_RESERVE) > f);
@@ -215,6 +247,7 @@ pub fn evaluate(m: &Machine, kind: Kind, size: u64, ctx: u32, name: &str, downlo
         let fast = match kind {
             Kind::Text => tps.is_some_and(|(lo, _)| lo >= 5.0),
             Kind::Image => image_secs.is_some_and(|(_, hi)| hi <= 120.0),
+            Kind::Audio => audio_secs.is_some_and(|(_, hi)| hi <= 60.0),
         };
         if comfortable && fast && !thinking && mode != "GPU + CPU" {
             ("green", "Compatible & rapide", "Tient largement en mémoire libre et reste léger pour ton processeur ou GPU.".to_string())
@@ -227,7 +260,7 @@ pub fn evaluate(m: &Machine, kind: Kind, size: u64, ctx: u32, name: &str, downlo
         }
     };
 
-    Verdict { level, label, reason, need_bytes: need, mode, tps, image_secs, answer_secs }
+    Verdict { level, label, reason, need_bytes: need, mode, tps, image_secs, answer_secs, audio_secs }
 }
 
 #[cfg(test)]

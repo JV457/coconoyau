@@ -121,6 +121,7 @@ body.calm *{animation:none!important;transition:none!important}
  <button data-tab="search">🔎 Chercher des modèles</button>
  <button data-tab="local">📦 Mes modèles</button>
  <button data-tab="images">🖼 Images</button>
+ <button data-tab="music">🎵 Musique</button>
  <button data-tab="settings">⚙ Réglages</button>
  <button id="updbtn" class="hide" title="Une nouvelle version est disponible">🔄 Mise à jour disponible</button>
  <div id="chats"></div>
@@ -166,6 +167,35 @@ body.calm *{animation:none!important;transition:none!important}
 <section id="t-images" class="view hide"><div>
  <div class="row"><h2 class="grow">Mes images</h2><button id="newimage" class="go">Créer une image</button><button id="openout">Ouvrir le dossier</button></div>
  <div class="gal" id="gallery"></div>
+</div></section>
+
+<section id="t-music" class="view hide"><div>
+ <div class="row"><h2 class="grow">Musique</h2><button id="openoutmusic">Ouvrir le dossier</button></div>
+
+ <div class="card" id="m-setup">
+  <b>Installation (une seule fois)</b>
+  <div class="mut">IA utilisée : <b>Stable Audio 3 Small Music</b> (≈ 1,7 Go, fonctionne processeur seul, pas besoin de carte graphique). C'est le seul modèle de musique qui soit à la fois assez léger et complet (fichiers de compagnie vérifiés) : pas d'installation annexe qui ne marche pas.</div>
+  <div class="mut" id="m-enginestate">Vérification…</div>
+  <p><button id="m-installengine">⬇ Installer le moteur de musique</button></p>
+  <label>Jeton d'accès Hugging Face (lecture seule)<input id="m-token" type="password" placeholder="colle ton jeton ici (hf_…)"></label>
+  <div class="mut">Étapes, une seule fois : crée un compte gratuit sur <a href="https://huggingface.co/join" target="_blank" rel="noopener">huggingface.co</a> → accepte la licence (acceptée tout de suite) sur la page du modèle <a href="https://huggingface.co/stabilityai/stable-audio-3-small-music" target="_blank" rel="noopener">stabilityai/stable-audio-3-small-music</a> → crée un jeton « Read » dans tes réglages de compte Hugging Face → colle-le ici.</div>
+  <p><button class="go" id="m-savetoken">Enregistrer le jeton</button> <span class="mut" id="m-tokenstate"></span></p>
+  <div class="mut" id="m-modelstate"></div>
+  <p><button id="m-installmodel">⬇ Installer le modèle de musique (≈ 1,7 Go)</button></p>
+ </div>
+
+ <div class="card hide" id="m-create">
+  <b>Créer une musique</b>
+  <label>Décris la musique (ambiance, instruments, style…)<textarea id="m-prompt" rows="2" placeholder="Ex. : musique de piano douce et mélancolique, pluie en fond"></textarea></label>
+  <label>Durée<select id="m-dur"><option value="15">15 s</option><option value="30" selected>30 s</option><option value="60">1 min</option><option value="90">1 min 30</option><option value="120">2 min (maximum)</option></select></label>
+  <label>Graine (vide = au hasard ; un nombre = même musique si même description)<input id="m-seed" type="number" placeholder="au hasard"></label>
+  <label>Dossier de sauvegarde<input id="m-folder"></label>
+  <p><button class="go" id="m-go">🎵 Créer</button> <button class="square hide" id="m-stop" title="Arrêter">■</button></p>
+  <div id="m-status"></div>
+ </div>
+
+ <h3>Mes musiques</h3>
+ <div class="gal" id="m-gallery"></div>
 </div></section>
 
 <section id="t-settings" class="view hide"><div>
@@ -304,9 +334,9 @@ let view='chat';
 function tab(name){
  view=name;document.body.classList.remove('side');
  document.querySelectorAll('aside [data-tab]').forEach(x=>x.classList.toggle('on',x.dataset.tab===name));
- for(const t of['chat','search','local','images','settings'])$('#t-'+t).classList.toggle('hide',t!==name);
+ for(const t of['chat','search','local','images','music','settings'])$('#t-'+t).classList.toggle('hide',t!==name);
  $('#composerbox').classList.toggle('hide',name!=='chat');
- const load={local:loadLocal,images:loadImages,settings:loadConfig,chat:loadModels}[name];if(load)load().catch(e=>say(e.message))}
+ const load={local:loadLocal,images:loadImages,music:loadMusicTab,settings:loadConfig,chat:loadModels}[name];if(load)load().catch(e=>say(e.message))}
 document.querySelectorAll('aside [data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 $('#menubtn').onclick=e=>{e.stopPropagation();document.body.classList.toggle('side')};
 $('main').addEventListener('click',()=>document.body.classList.remove('side'));
@@ -489,7 +519,7 @@ function waitBox(){
 
 /* ---------- Suivi en direct ---------- */
 let wasDownloading=false,wasZipping=false,engine=null,bubble=null,waiting=false,replyId=0,replyChat=null,loading=null,waitCard=null,zipHidden='';
-const busy=()=>!!(loading||waiting||imgJob);
+const busy=()=>!!(loading||waiting||imgJob||musicJob);
 function setBusy(){$('#send').classList.toggle('hide',busy());$('#chatstop').classList.toggle('hide',!busy())}
 function render(s){
  const h=s.hw;
@@ -522,6 +552,8 @@ function render(s){
  renderEngine(s.engine);
  const r=s.reply;
  updateImageCard(s.engine);
+ updateMusicCard(s.engine);
+ if(!$('#t-music').classList.contains('hide'))renderMusicSetup(s);
  if(waiting&&bubble&&r.id===replyId){
   const stick=$('#scroll').scrollHeight-$('#scroll').scrollTop-$('#scroll').clientHeight<90;
   setAnswer(bubble,r.text,r.thinking);
@@ -539,9 +571,9 @@ function render(s){
 function renderEngine(e){
  engine=e;
  // Une image réussie est déjà dans la conversation : on retire le bandeau.
- $('#engine').classList.toggle('hide',!e||(!e.running&&!!e.image));
+ $('#engine').classList.toggle('hide',!e||(!e.running&&(!!e.image||!!e.song)));
  if(!e)return;
- $('#ephase').textContent=e.phase;$('#emodel').textContent=(e.mode==='chat'?'💬 ':'🖼 ')+short(e.model);
+ $('#ephase').textContent=e.phase;$('#emodel').textContent=(e.mode==='chat'?'💬 ':e.mode==='audio'?'🎵 ':'🖼 ')+short(e.model);
  $('#ebarbox').classList.toggle('hide',e.percent==null||e.ready);$('#ebar').style.width=(e.percent||0)+'%';
  let t='';
  if(e.running&&!e.ready){
@@ -726,7 +758,7 @@ async function send(){
  }catch(e){undo();await say(e.message)}
  finally{loading=null;setBusy()}}
 $('#send').onclick=send;
-$('#chatstop').onclick=()=>{if(loading)loading.cancel=true;else if(imgJob)api('stop').then(tick);else api('chat_stop').then(tick)};
+$('#chatstop').onclick=()=>{if(loading)loading.cancel=true;else if(imgJob||musicJob)api('stop').then(tick);else api('chat_stop').then(tick)};
 function grow(){const t=$('#say');t.style.height='auto';t.style.height=t.scrollHeight+'px'}
 $('#say').onkeydown=e=>{
  if(slashList.length){
@@ -900,6 +932,87 @@ $('#engretry').onclick=()=>api('engines_install',{}).then(tick).catch(e=>say(e.m
 $('#eng-install').onclick=async()=>{if(!await ask('Télécharger et installer les moteurs llama.cpp et stable-diffusion.cpp (environ 50 Mo) ? Les moteurs déjà installés seront remplacés.'))return;await api('engines_install',{force:true});tick()};
 async function loadConfig(){const c=await api('config');$('#c-dir').value=c.models_dir;$('#c-llama').value=c.llama_exe;$('#c-sd').value=c.sd_exe;$('#c-ram').value=c.max_ram_gb||0;try{const h=(await api('status')).hw||{};if(h.ram_total)$('#c-ramhint').textContent=`Ton PC a ${size(h.ram_total)} de RAM. Les modèles trop gros pour ce plafond sont refusés, et si un moteur le dépasse il est ralenti.`}catch{}}
 const saveCfg=async()=>{try{await api('save_config',{models_dir:$('#c-dir').value,llama_exe:$('#c-llama').value,sd_exe:$('#c-sd').value,max_ram_gb:parseFloat($('#c-ram').value)||0});updateCheck(false);await say('Enregistré.');await loadModels();tick()}catch(e){await say(e.message)}};document.querySelectorAll('.saveconf').forEach(b=>b.onclick=saveCfg);
+
+/* ---------- Musique (Stable Audio 3, via audio.cpp) ---------- */
+let musicJob=null,musicHasToken=false,musicInstalled=false,audioExe=false,musicBusyEngine=false;
+function musicSet(){return{dur:+store.get('m_dur',30),folder:store.get('m_folder','./outputs/musique')}}
+async function loadMusicTab(){
+ const s=musicSet();$('#m-dur').value=s.dur;$('#m-folder').value=s.folder;
+ try{const c=await api('config');musicHasToken=!!c.has_hf_token}catch{}
+ try{await loadMusicGallery()}catch{}
+ const st=await api('status');renderMusicSetup(st);
+}
+function renderMusicSetup(s){
+ audioExe=!!s.audio_exe;musicInstalled=!!s.music_installed;musicBusyEngine=!!s.engines?.active;
+ $('#m-enginestate').textContent=audioExe?'✔ Moteur de musique installé.':'Moteur de musique non installé.';
+ $('#m-installengine').disabled=musicBusyEngine;
+ $('#m-installengine').textContent=musicBusyEngine?'Installation du moteur en cours…':(audioExe?'⬇ Réinstaller le moteur de musique':'⬇ Installer le moteur de musique');
+ $('#m-tokenstate').textContent=musicHasToken?'✔ Jeton enregistré.':'Aucun jeton enregistré.';
+ const mj=s.music||{};
+ if(mj.active){
+  $('#m-modelstate').textContent=mj.message+(mj.total?` · ${size(mj.done)} / ${size(mj.total)}`:'');
+  $('#m-installmodel').disabled=true;$('#m-installmodel').textContent='Installation en cours…';
+ }else{
+  $('#m-modelstate').textContent=musicInstalled?'✔ Modèle de musique installé.':(mj.error?'⚠ '+mj.error:'Modèle de musique non installé.');
+  $('#m-installmodel').disabled=false;$('#m-installmodel').textContent='⬇ Installer le modèle de musique (≈ 1,7 Go)';
+ }
+ $('#m-create').classList.toggle('hide',!audioExe||!musicInstalled);
+}
+$('#m-installengine').onclick=async()=>{try{await api('music_engine_install');tick()}catch(e){await say(e.message)}};
+$('#m-savetoken').onclick=async()=>{
+ const t=$('#m-token').value.trim();if(!t){await say('Colle d\'abord ton jeton Hugging Face (il commence par « hf_ »).');return}
+ try{
+  // On relit la config actuelle avant d'enregistrer, pour ne jamais écraser les chemins des
+  // moteurs texte/image si l'onglet Réglages n'a pas encore été ouvert dans cette session.
+  const c=await api('config');
+  await api('save_config',{models_dir:c.models_dir,llama_exe:c.llama_exe,sd_exe:c.sd_exe,max_ram_gb:c.max_ram_gb||0,hf_token:t});
+  $('#m-token').value='';musicHasToken=true;$('#m-tokenstate').textContent='✔ Jeton enregistré.';await say('Jeton enregistré.')
+ }catch(e){await say(e.message)}};
+$('#m-installmodel').onclick=async()=>{
+ if(!musicHasToken){await say('Enregistre d\'abord ton jeton Hugging Face juste au-dessus.');return}
+ try{await api('music_install');tick()}catch(e){await say(e.message)}};
+async function launchMusic(force){
+ const dur=+$('#m-dur').value,folder=$('#m-folder').value.trim()||'./outputs/musique';
+ store.set('m_dur',dur);store.set('m_folder',folder);
+ const seed=$('#m-seed').value;
+ const r=await api('music_run',{prompt:$('#m-prompt').value,duration:dur,output_dir:folder,force,...(seed===''?{}:{seed:+seed})});
+ if(r.confirm)return await ask(r.confirm+'\n\nContinuer quand même ?')?launchMusic(true):null;
+ return r;
+}
+$('#m-go').onclick=async()=>{
+ const prompt=$('#m-prompt').value.trim();if(!prompt){await say('Décris la musique que tu veux créer.');return}
+ if(busy())return;
+ const status=$('#m-status');status.replaceChildren();
+ const info=el('div','Démarrage…'),bar=el('div',null,'bar'),fill=el('i');bar.append(fill);
+ try{
+  const r=await launchMusic(false);
+  if(!r)return;
+  status.replaceChildren(info,bar);
+  musicJob={file:r.file,status,info,bar,fill,prompt:r.prompt};setBusy();tick()
+ }catch(e){status.replaceChildren(el('div',e.message,'red'))}
+};
+$('#m-stop').onclick=()=>api('stop').then(tick);
+function updateMusicCard(e){
+ const j=musicJob;if(!j)return;
+ $('#m-stop').classList.toggle('hide',!(e&&e.mode==='audio'&&e.running));
+ if(!e||e.mode!=='audio'||e.file!==j.file){j.info.textContent='Génération annulée.';musicJob=null;setBusy();return}
+ j.info.textContent=e.phase+(e.running&&e.remaining!=null?` · ⏱ reste ${e.measured?'':'(estimation) '}${dur(e.remaining)}`:'')+` · écoulé ${dur(e.elapsed)}`;
+ j.fill.style.width=(e.percent||0)+'%';
+ if(e.song){
+  j.bar.remove();
+  const audio=document.createElement('audio');audio.controls=true;audio.src=e.song;
+  j.status.append(audio,button('📂 Ouvrir le dossier',()=>api('open_folder',{folder:'audio',name:j.file})));
+  musicJob=null;setBusy();loadMusicGallery().catch(()=>{});
+ }else if(!e.running){j.status.append(el('div','La création a échoué : ouvre « Détails » puis « Journal ».','red'));musicJob=null;setBusy()}
+}
+async function loadMusicGallery(){
+ const gal=await api('music_gallery');
+ $('#m-gallery').replaceChildren(...gal.songs.map(n=>{
+  const box=el('div'),audio=document.createElement('audio');audio.controls=true;audio.src='/song/'+n;
+  box.append(audio,button('Supprimer',async()=>{if(!await ask('Supprimer cette musique de ton PC ?'))return;await api('delete_audio',{name:n});await loadMusicGallery()},'del'));
+  return box}));
+ if(!gal.songs.length)$('#m-gallery').append(el('div','Aucune musique pour le moment.','mut'))}
+$('#openoutmusic').onclick=()=>api('open_folder',{folder:'outputs_audio'}).catch(e=>say(e.message));
 
 /* ---------- Animation de démarrage : Coco surfe au soleil couchant ---------- */
 // Dessin 2D simple à 30 images par seconde au maximum, entièrement arrêté après l'intro.

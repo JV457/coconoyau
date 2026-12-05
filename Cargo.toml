@@ -1,6 +1,6 @@
 [package]
 name = "coconoyau"
-version = "2.9.17"
+version = "2.9.18"
 edition = "2021"
 description = "Chercher, verifier, telecharger et lancer des modeles d'IA en local"
 

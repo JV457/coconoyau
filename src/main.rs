@@ -9,6 +9,7 @@ mod hardware;
 mod hf;
 mod jobs;
 mod memory_compressor;
+mod music;
 mod runner;
 mod storage;
 mod engines;
@@ -37,6 +38,8 @@ const UI: &str = include_str!("../ui/index.html");
 const CONFIG_FILE: &str = "modelhub.json";
 /// Liste des images créées (elles peuvent être dans des dossiers différents).
 const IMAGES_FILE: &str = "images.json";
+/// Liste des musiques créées (même principe que les images).
+const AUDIOS_FILE: &str = "audios.json";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -44,13 +47,18 @@ struct Config {
     models_dir: String,
     llama_exe: String,
     sd_exe: String,
+    /// Moteur de musique (audio.cpp) : installé à part, seulement si demandé (voir engines::install_audio).
+    audio_exe: String,
+    /// Jeton personnel Hugging Face (musique uniquement : l'encodeur de texte demande un compte).
+    /// Jamais affiché en entier une fois enregistré (voir la route « config »).
+    hf_token: String,
     /// Où chercher les nouvelles versions : « proprietaire/depot » (GitHub) ou adresse d'un fichier JSON.
     update_source: String,
     /// RAM maximale que l'appli et ses moteurs peuvent utiliser, en Go (0 = pas de plafond).
     max_ram_gb: f64,
 }
 impl Default for Config {
-    fn default() -> Self { Config { models_dir: "./models".into(), llama_exe: String::new(), sd_exe: String::new(), update_source: String::new(), max_ram_gb: 0.0 } }
+    fn default() -> Self { Config { models_dir: "./models".into(), llama_exe: String::new(), sd_exe: String::new(), audio_exe: String::new(), hf_token: String::new(), update_source: String::new(), max_ram_gb: 0.0 } }
 }
 
 struct App {
@@ -61,6 +69,8 @@ struct App {
     chat: Arc<chat::Chat>,
     config: Arc<RwLock<Config>>,
     images: Mutex<Vec<PathBuf>>,
+    /// Musiques créées (même principe que `images`).
+    audios: Mutex<Vec<PathBuf>>,
     compressor: Arc<jobs::Compressor>,
     /// Vrai quand le garde-fou mémoire ralentit le moteur ×5.
     slowed: std::sync::atomic::AtomicBool,
@@ -68,6 +78,8 @@ struct App {
     engines: Arc<Mutex<engines::EngineJob>>,
     update: Arc<Mutex<update::UpdateJob>>,
     import: import::Shared,
+    /// Avancement du téléchargement du modèle de musique (voir le module `music`).
+    music: Arc<Mutex<music::MusicJob>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -106,6 +118,10 @@ struct Params {
     sd_exe: String,
     update_source: String,
     max_ram_gb: f64,
+    /// Jeton personnel Hugging Face : vide = ne pas changer celui déjà enregistré (voir "config").
+    hf_token: String,
+    /// Durée demandée pour la musique, en secondes.
+    duration: u32,
 }
 
 fn kind_of(k: &str) -> Kind { if k.starts_with("image") { Kind::Image } else { Kind::Text } }
@@ -147,6 +163,7 @@ impl App {
         json!({
             "hw": snapshot,
             "disk": hardware::disk_for(&root),
+            "music_installed": music::installed(&root),
             "folder": std::path::absolute(&root).unwrap_or(root).display().to_string(),
             "download": self.downloads.job.lock().unwrap().clone(),
             "speed": *self.downloads.last_speed.lock().unwrap(),
@@ -155,6 +172,8 @@ impl App {
             "reply": self.chat.reply.lock().unwrap().clone(),
             "engines": self.engines.lock().unwrap().clone(),
             "update": self.update.lock().unwrap().clone(),
+            "music": self.music.lock().unwrap().clone(),
+            "audio_exe": !self.config.read().unwrap().audio_exe.trim().is_empty() && std::path::Path::new(&self.config.read().unwrap().audio_exe).is_file(),
         })
     }
 
@@ -187,7 +206,7 @@ impl App {
         let Some(t) = &mut r.task else { return Value::Null };
         if healthy { t.ready = true; }
         let elapsed = t.finished_secs.unwrap_or_else(|| t.started.elapsed().as_secs_f64());
-        let (mut percent, mut remaining, mut image, mut measured) = (None, None, None, false);
+        let (mut percent, mut remaining, mut image, mut song, mut measured) = (None, None, None, None, false);
         let file = t.output.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         // RAM réellement occupée par le moteur, mesurée par le système.
         let full = pid.filter(|_| running).and_then(hardware::process_memory_full);
@@ -229,12 +248,28 @@ impl App {
                     remaining = Some((t.estimate - elapsed).max(0.0));
                 }
             }
+            Mode::Audio => {
+                // audio.cpp n'a pas (encore) de barre de progression connue à lire dans son journal :
+                // on ne montre donc qu'un temps estimé, sans étape précise (contrairement à l'image).
+                let done = !running && t.output.as_ref().is_some_and(|p| p.metadata().is_ok_and(|m| m.len() > 0));
+                if done {
+                    phase = "Musique terminée, mémoire libérée".into();
+                    percent = Some(100.0);
+                    song = file.as_ref().map(|n| format!("/song/{n}"));
+                } else if !running {
+                    phase = "La génération a échoué : ouvre le journal.".into();
+                } else {
+                    phase = "Génération de la musique".into();
+                    remaining = Some((t.estimate - elapsed).max(0.0));
+                    percent = Some((100.0 * elapsed / t.estimate.max(1.0)).min(95.0));
+                }
+            }
         }
         json!({
-            "mode": if t.mode == Mode::Chat { "chat" } else { "image" },
+            "mode": match t.mode { Mode::Chat => "chat", Mode::Image => "image", Mode::Audio => "audio" },
             "model": t.model, "running": running, "ready": t.ready && running, "elapsed": elapsed,
             "remaining": remaining, "measured": measured, "percent": percent, "phase": phase,
-            "image": image, "options": t.options, "file": file, "ctx": t.ctx,
+            "image": image, "song": song, "options": t.options, "file": file, "ctx": t.ctx,
             "model_bytes": t.model_bytes, "ram": ram, "reserved": reserved, "peak_ram": t.peak_ram,
             "slowed": running && self.slowed.load(std::sync::atomic::Ordering::Relaxed),
         })
@@ -359,6 +394,9 @@ impl App {
                 self.remember_image(output);
                 return Ok(json!({ "ok": true, "file": file, "prompt": tags, "negative": negative }));
             }
+            // La musique a sa propre route ("music_run") : storage::scan ne la liste jamais
+            // (voir le module `music`), donc ce cas n'arrive jamais en pratique.
+            Kind::Audio => return Err("La musique se lance depuis l'onglet Musique.".into()),
         }
         Ok(json!({ "ok": true }))
     }
@@ -418,6 +456,13 @@ impl App {
     fn adopt_engines(&self) {
         let found = engines::detect(&Self::engines_dir());
         self.apply_engines(found);
+        if let Some(a) = engines::detect_audio(&Self::engines_dir()) {
+            let mut c = self.config.write().unwrap();
+            if !std::path::Path::new(&c.audio_exe).is_file() {
+                c.audio_exe = a.display().to_string();
+                let _ = std::fs::write(CONFIG_FILE, serde_json::to_vec_pretty(&*c).unwrap_or_default());
+            }
+        }
     }
 
     /// Retient les chemins trouvés (sans toucher à un chemin déjà valide).
@@ -481,6 +526,101 @@ impl App {
         json!({ "images": names })
     }
 
+    fn remember_audio(&self, path: PathBuf) {
+        let mut list = self.audios.lock().unwrap();
+        list.push(path);
+        let extra = list.len().saturating_sub(200);
+        list.drain(..extra);
+        if let Ok(json) = serde_json::to_vec(&*list) { let _ = std::fs::write(AUDIOS_FILE, json); }
+    }
+
+    /// Chemin d'une musique créée par l'application (jamais un chemin fourni par le navigateur).
+    fn audio_path(&self, name: &str) -> Option<PathBuf> {
+        if !runner::valid_audio_name(name) { return None; }
+        self.audios.lock().unwrap().iter().rev().find(|p| p.file_name().is_some_and(|n| n == name)).cloned()
+    }
+
+    fn audio_gallery(&self) -> Value {
+        let names: Vec<String> = self.audios.lock().unwrap().iter().rev()
+            .filter(|p| p.is_file()).take(12)
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        json!({ "songs": names })
+    }
+
+    /// Télécharge le moteur de musique (audio.cpp) : à part des deux autres, il n'est utile
+    /// qu'à qui veut la musique (voir engines::install_audio).
+    fn install_music_engine(&self) -> Result<Value, String> {
+        if self.engines.lock().unwrap().active { return Ok(json!({ "ok": true, "already": true })); }
+        let (hf, state, config) = (self.hf.clone(), self.engines.clone(), self.config.clone());
+        *state.lock().unwrap() = engines::EngineJob { active: true, message: "Démarrage…".into(), ..Default::default() };
+        std::thread::Builder::new().name("moteur-musique".into()).spawn(move || {
+            let result = engines::install_audio(&hf, &Self::engines_dir(), &state);
+            let mut s = state.lock().unwrap();
+            s.active = false;
+            match result {
+                Ok(exe) => {
+                    let mut c = config.write().unwrap();
+                    c.audio_exe = exe.display().to_string();
+                    let _ = std::fs::write(CONFIG_FILE, serde_json::to_vec_pretty(&*c).unwrap_or_default());
+                    s.finished = true;
+                    s.message = "Moteur de musique installé.".into();
+                }
+                Err(e) => { s.error = Some(e.clone()); s.message = format!("Échec : {e}"); }
+            }
+        }).map_err(|e| e.to_string())?;
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Télécharge le modèle de musique (voir le module `music`).
+    fn install_music_model(&self) -> Result<Value, String> {
+        if self.music.lock().unwrap().active { return Ok(json!({ "ok": true, "already": true })); }
+        let (hf, state, root, has_token) = (self.hf.clone(), self.music.clone(), self.root(), self.hf.has_token());
+        std::thread::Builder::new().name("musique".into()).spawn(move || {
+            let _ = music::install(&hf, &root, has_token, &state);
+        }).map_err(|e| e.to_string())?;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn run_music(&self, p: &Params) -> Result<Value, String> {
+        let root = self.root();
+        if !music::installed(&root) { return Err("Le modèle de musique n'est pas encore installé : va dans l'onglet Musique.".into()); }
+        let exe = self.config.read().unwrap().audio_exe.clone();
+        if !std::path::Path::new(&exe).is_file() { return Err("Le moteur de musique n'est pas installé : va dans l'onglet Musique.".into()); }
+        let tags = runner::clean_tags(&p.prompt);
+        if tags.is_empty() { return Err("Décris la musique que tu veux (ambiance, instruments, style…).".into()); }
+        if !p.force && self.runner.lock().unwrap().is_running(Mode::Image) {
+            return Ok(json!({ "confirm": "Une image est en cours de création : la lancer à la place l'annulera." }));
+        }
+        if !p.force && self.chat.reply.lock().unwrap().active {
+            return Ok(json!({ "confirm": "Une réponse est en cours d'écriture : elle sera interrompue." }));
+        }
+        let had_engine = self.runner.lock().unwrap().running();
+        if had_engine {
+            self.chat.cancel();
+            self.runner.lock().unwrap().stop();
+            std::thread::sleep(std::time::Duration::from_millis(2300)); // prochain relevé matériel
+        }
+        let duration = p.duration.clamp(5, 120);
+        // audio.cpp (musique) ne tourne ici qu'en version processeur, et « mem_saver » est toujours
+        // activé (voir runner::Runner::audio) : on évalue donc toujours en mode Eco, sans RAM virtuelle.
+        let machine = self.machine(Ram::Eco, false);
+        let gguf = music::gguf_path(&root);
+        let size = std::fs::metadata(&gguf).map(|m| m.len()).unwrap_or(music::WEIGHTS_SIZE);
+        let verdict = compat::evaluate(&machine, Kind::Audio, size, duration, music::DISPLAY_NAME, true);
+        if verdict.level == "red" && !p.force { return Ok(json!({ "confirm": verdict.reason })); }
+        let estimate = verdict.audio_secs.map_or(60.0, |(lo, hi)| (lo + hi) / 2.0);
+        let folder = p.output_dir.trim().trim_matches('"');
+        let folder = PathBuf::from(if folder.is_empty() { runner::OUTPUTS_AUDIO } else { folder });
+        let request = runner::AudioRequest { prompt: &tags, folder: &folder, duration, seed: p.seed };
+        let output = {
+            let mut r = self.runner.lock().unwrap();
+            r.audio(&exe, music::DISPLAY_NAME, &gguf, request, machine.cores, estimate)?
+        };
+        let file = output.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.remember_audio(output);
+        Ok(json!({ "ok": true, "file": file, "prompt": tags }))
+    }
+
 
     /// Reformule ou détaille une description d'image avec le modèle de texte déjà chargé.
     fn start_rewrite(&self, p: &Params) -> Result<Value, String> {
@@ -499,7 +639,9 @@ impl App {
     fn open_folder(&self, p: &Params) -> Result<Value, String> {
         let dir = match p.folder.as_str() {
             "image" => self.image_path(&p.name).and_then(|f| f.parent().map(PathBuf::from)).ok_or("Image introuvable.")?,
+            "audio" => self.audio_path(&p.name).and_then(|f| f.parent().map(PathBuf::from)).ok_or("Musique introuvable.")?,
             "outputs" => PathBuf::from(runner::OUTPUTS),
+            "outputs_audio" => PathBuf::from(runner::OUTPUTS_AUDIO),
             _ => self.root(),
         };
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -569,6 +711,15 @@ impl App {
                 std::fs::remove_file(path).map_err(|e| e.to_string())?;
                 Ok(json!({ "ok": true }))
             }
+            "music_engine_install" => self.install_music_engine(),
+            "music_install" => self.install_music_model(),
+            "music_run" => self.run_music(&p),
+            "music_gallery" => Ok(self.audio_gallery()),
+            "delete_audio" => {
+                let path = self.audio_path(&p.name).ok_or("Musique introuvable.")?;
+                std::fs::remove_file(path).map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
             "open_folder" => self.open_folder(&p),
             // Charge un .safetensors (ou tous ceux d'un dossier) du PC dans « Mes modèles ».
             "import_local" => {
@@ -581,7 +732,15 @@ impl App {
             "import_status" => Ok(json!(*self.import.lock().unwrap())),
             "browse" => Ok(json!({ "path": dialog::pick(p.kind == "file")? })),
             "rewrite" => self.start_rewrite(&p),
-            "config" => Ok(json!(*self.config.read().unwrap())),
+            "config" => {
+                let c = self.config.read().unwrap().clone();
+                // Le jeton n'est jamais renvoyé en entier (il reste affiché comme déjà réglé, sans sa valeur).
+                let has_hf_token = !c.hf_token.trim().is_empty();
+                let mut v = json!(c);
+                v["hf_token"] = json!("");
+                v["has_hf_token"] = json!(has_hf_token);
+                Ok(v)
+            }
             "engines_install" => self.install_engines(p.force),
             "update_check" => {
                 let source = self.update_source();
@@ -599,10 +758,15 @@ impl App {
                 let dir = p.models_dir.trim().trim_matches('"');
                 if dir.is_empty() { return Err("Le dossier ne peut pas être vide.".into()); }
                 std::fs::create_dir_all(dir).map_err(|e| format!("Dossier inutilisable : {e}"))?;
+                // Jeton vide dans la demande = on garde celui déjà enregistré (il n'est jamais renvoyé par "config").
+                let hf_token = p.hf_token.trim().to_string();
+                let hf_token = if hf_token.is_empty() { self.config.read().unwrap().hf_token.clone() } else { hf_token };
                 let new = Config {
                     models_dir: dir.into(),
                     llama_exe: p.llama_exe.trim().trim_matches('"').into(),
                     sd_exe: p.sd_exe.trim().trim_matches('"').into(),
+                    audio_exe: self.config.read().unwrap().audio_exe.clone(),
+                    hf_token,
                     update_source: String::new(),
                     max_ram_gb: {
                         let total = self.hw.read().unwrap().ram_total as f64 / (1u64 << 30) as f64;
@@ -613,6 +777,7 @@ impl App {
                     },
                 };
                 std::fs::write(CONFIG_FILE, serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                self.hf.set_token(Some(new.hf_token.clone()).filter(|t| !t.is_empty()));
                 *self.config.write().unwrap() = new;
                 Ok(json!({ "ok": true }))
             }
@@ -676,19 +841,24 @@ fn start_guard(app: &Arc<App>) {
 
 fn new_app() -> Arc<App> {
     let config: Config = std::fs::read(CONFIG_FILE).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let hf = hf::Hf::new();
+    // Jeton enregistré depuis une session précédente (voir Config.hf_token et "save_config").
+    if !config.hf_token.trim().is_empty() { hf.set_token(Some(config.hf_token.clone())); }
     let app = Arc::new(App {
         hw: hardware::start(),
-        hf: Arc::new(hf::Hf::new()),
+        hf: Arc::new(hf),
         downloads: Arc::default(),
         runner: Mutex::default(),
         chat: Arc::default(),
         config: Arc::new(RwLock::new(config)),
         images: Mutex::new(std::fs::read(IMAGES_FILE).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+        audios: Mutex::new(std::fs::read(AUDIOS_FILE).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
         compressor: Arc::default(),
         slowed: Default::default(),
         engines: Default::default(),
         update: Default::default(),
         import: Default::default(),
+        music: Default::default(),
     });
     app.adopt_engines();
     start_guard(&app);

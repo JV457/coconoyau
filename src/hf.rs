@@ -8,7 +8,9 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 pub struct Hf {
     agent: ureq::Agent,
     pub base: String,
-    token: Option<String>,
+    /// Jeton Hugging Face : lu une fois au démarrage (variable HF_TOKEN), mais aussi modifiable
+    /// ensuite (réglage « Musique ») sans redémarrer l'application, d'où le verrou.
+    token: std::sync::RwLock<Option<String>>,
     cache: Mutex<HashMap<String, (Instant, Vec<ModelFile>)>>,
 }
 
@@ -186,7 +188,7 @@ impl Hf {
             agent: config.into(),
             // HF_ENDPOINT permet d'utiliser un miroir, comme la bibliothèque officielle.
             base: std::env::var("HF_ENDPOINT").unwrap_or_else(|_| "https://huggingface.co".into()).trim_end_matches('/').to_string(),
-            token: std::env::var("HF_TOKEN").ok().filter(|t| !t.is_empty()),
+            token: std::sync::RwLock::new(std::env::var("HF_TOKEN").ok().filter(|t| !t.is_empty())),
             cache: Mutex::new(HashMap::new()),
         }
     }
@@ -211,7 +213,7 @@ impl Hf {
         let build = || {
             let mut req = self.agent.get(url);
             // Le jeton n'est envoyé qu'à Hugging Face (ureq le retire en cas de redirection).
-            if let Some(t) = &self.token {
+            if let Some(t) = self.token.read().unwrap().clone() {
                 if url.starts_with(&format!("{}/", self.base)) { req = req.header("Authorization", &format!("Bearer {t}")); }
             }
             if let Some(r) = &range { req = req.header("Range", r).header("Accept-Encoding", "identity"); }
@@ -317,6 +319,13 @@ impl Hf {
     pub fn file_url(&self, repo: &str, path: &str) -> String {
         format!("{}/{repo}/resolve/main/{}", self.base, encode(path, true))
     }
+
+    /// Change le jeton personnel Hugging Face (réglage « Musique ») sans redémarrer l'application.
+    pub fn set_token(&self, token: Option<String>) {
+        *self.token.write().unwrap() = token.filter(|t| !t.trim().is_empty());
+    }
+
+    pub fn has_token(&self) -> bool { self.token.read().unwrap().is_some() }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 {
-  "version": "2.9.17",
+  "version": "2.9.18",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Vérification de compatibilité : un moteur fraîchement téléchargé est maintenant testé tout de suite (il doit vraiment démarrer et répondre), et si un chat plante avant d'être prêt à cause des options d'économie de RAM, CocoNoyau relance automatiquement une fois sans elles au lieu de juste échouer. Voir RELEASES.md.",
+  "notes": "Nouvel onglet Musique : crée de la musique à partir d'une description, avec Stable Audio 3 Small Music (installation d'un modèle, en plus du jeton Hugging Face à coller une seule fois). Voir RELEASES.md.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "231ce19b46a14cbdeada66102cdaeac4756d41df171275b798e460034fa70244"
+  "exe_sha256": "7ffc92be123e3f701e813e1b872feff34fab006929069d53eb9551d697365171"
 }
