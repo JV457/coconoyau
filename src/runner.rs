@@ -70,7 +70,7 @@ fn hidden(exe: &str) -> Command {
 }
 
 /// Lit l'aide du moteur (10 s maximum).
-fn help_text(exe: &str) -> Result<String, String> {
+pub(crate) fn help_text(exe: &str) -> Result<String, String> {
     let path = std::env::temp_dir().join(format!("coconoyau_help_{}.txt", std::process::id()));
     let out = File::create(&path).map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
@@ -125,6 +125,27 @@ pub struct Task {
     pub model_bytes: u64,
     pub peak_ram: u64,
     pub finished_secs: Option<f64>,
+    /// Vrai si cette tâche est elle-même une nouvelle tentative automatique
+    /// sans options d'économie de RAM (voir `retry`).
+    pub retried: bool,
+    /// Permet de relancer le même modèle sans les options d'économie de RAM si le moteur
+    /// plante avant d'être prêt : certains modèles sont incompatibles avec ces options
+    /// (vu en pratique avec l'erreur « dflash requires ctx_other »), pas avec le moteur
+    /// lui-même. `None` si la tâche a été lancée en RAM normale (rien à essayer de moins).
+    pub retry: Option<RetrySpec>,
+}
+
+/// Tout ce qu'il faut pour relancer un chat identique, en RAM normale, si le moteur
+/// plante avec les options d'économie de RAM.
+#[derive(Clone)]
+pub struct RetrySpec {
+    pub exe: String,
+    pub model: PathBuf,
+    pub mmproj: Option<PathBuf>,
+    pub ctx: u32,
+    pub threads: usize,
+    pub gpu: bool,
+    pub load_secs: f64,
 }
 
 #[derive(Default)]
@@ -215,7 +236,13 @@ impl Runner {
         let extra = if ram == Ram::Normal { Vec::new() } else { llama_ram_flags(&help_text(exe)?, ram) };
         args.extend(extra.clone());
         self.spawn(exe, &args)?;
-        self.task = Some(Task { mode: Mode::Chat, model: name.into(), started: Instant::now(), estimate: load_secs, steps: 0, output: None, ready: false, options: extra.join(" "), ctx, model_bytes: 0, peak_ram: 0, finished_secs: None });
+        // Si des options d'économie de RAM sont utilisées, on garde de quoi relancer sans elles
+        // au cas où le moteur planterait avant d'être prêt (voir `RetrySpec`).
+        let retry = (ram != Ram::Normal).then(|| RetrySpec {
+            exe: exe.to_string(), model: model.to_path_buf(), mmproj: mmproj.map(Path::to_path_buf),
+            ctx, threads, gpu, load_secs,
+        });
+        self.task = Some(Task { mode: Mode::Chat, model: name.into(), started: Instant::now(), estimate: load_secs, steps: 0, output: None, ready: false, options: extra.join(" "), ctx, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry });
         Ok(())
     }
 
@@ -240,7 +267,7 @@ impl Runner {
         let extra = if ram == Ram::Normal { Vec::new() } else { sd_ram_flags(&help_text(exe)?, ram, &model.display().to_string()) };
         args.extend(extra.clone());
         self.spawn(exe, &args)?;
-        self.task = Some(Task { mode: Mode::Image, model: name.into(), started: Instant::now(), estimate, steps: req.steps, output: Some(output.clone()), ready: false, options: extra.join(" "), ctx: 0, model_bytes: 0, peak_ram: 0, finished_secs: None });
+        self.task = Some(Task { mode: Mode::Image, model: name.into(), started: Instant::now(), estimate, steps: req.steps, output: Some(output.clone()), ready: false, options: extra.join(" "), ctx: 0, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry: None });
         Ok(output)
     }
 

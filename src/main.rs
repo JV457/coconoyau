@@ -167,8 +167,23 @@ impl App {
         };
         let healthy = need_check && self.chat.ready();
         let mut r = self.runner.lock().unwrap();
-        let running = r.running();
-        let pid = r.pid();
+        let mut running = r.running();
+        let mut pid = r.pid();
+        // Vérification de compatibilité : si le moteur llama-server a planté avant d'être prêt
+        // ET que des options d'économie de RAM étaient utilisées, on relance UNE fois sans elles.
+        // Certains modèles ne sont pas compatibles avec ces options (vu en pratique avec l'erreur
+        // « dflash requires ctx_other »), sans que le moteur ni le modèle soient en cause seuls.
+        if !running {
+            let retry = r.task.as_ref()
+                .filter(|t| t.mode == Mode::Chat && !t.ready && !t.retried)
+                .and_then(|t| t.retry.clone().map(|rt| (t.model.clone(), rt)));
+            if let Some((name, rt)) = retry {
+                let _ = r.chat(&rt.exe, &name, &rt.model, rt.mmproj.as_deref(), rt.ctx, rt.threads, rt.gpu, Ram::Normal, rt.load_secs);
+                if let Some(t) = &mut r.task { t.retried = true; } // jamais plus d'une tentative automatique
+                running = r.running();
+                pid = r.pid();
+            }
+        }
         let Some(t) = &mut r.task else { return Value::Null };
         if healthy { t.ready = true; }
         let elapsed = t.finished_secs.unwrap_or_else(|| t.started.elapsed().as_secs_f64());
@@ -181,10 +196,14 @@ impl App {
         let phase: String;
         match t.mode {
             Mode::Chat => {
-                if !running { phase = "Le moteur s'est arrêté : ouvre le journal.".into(); }
+                if !running {
+                    phase = if t.retried { "Le moteur s'est arrêté même sans les options d'économie de RAM : ouvre le journal.".into() }
+                             else { "Le moteur s'est arrêté : ouvre le journal.".into() };
+                }
                 else if t.ready { phase = "Modèle prêt".into(); }
                 else {
-                    phase = "Chargement du modèle".into();
+                    phase = if t.retried { "Options d'économie de RAM incompatibles avec ce modèle : nouvelle tentative sans elles…".into() }
+                             else { "Chargement du modèle".into() };
                     remaining = Some((t.estimate - elapsed).max(0.0));
                     percent = Some((100.0 * elapsed / t.estimate.max(1.0)).min(95.0));
                 }

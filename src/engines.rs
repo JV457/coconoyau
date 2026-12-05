@@ -153,18 +153,36 @@ fn one(hf: &Hf, url: &str, folder: &Path, state: &Mutex<EngineJob>, label: &str)
 }
 
 /// Installe les moteurs demandés dans `dir` (llama/ et sd/).
+/// Vérifie qu'un moteur fraîchement téléchargé démarre vraiment et répond comme attendu
+/// (son `--help` contient `marker`), pour détecter tout de suite une archive corrompue ou
+/// incompatible (exécutable qui ne se lance pas, ou qui plante sans rien afficher) plutôt
+/// que de laisser l'utilisateur tomber dessus bien plus tard, au premier chargement d'un modèle.
+fn verify(exe: &Path, label: &str, marker: &str, state: &Mutex<EngineJob>) -> Result<(), String> {
+    set(state, |s| s.message = format!("Vérification du moteur {label}…"));
+    let help = crate::runner::help_text(&exe.display().to_string())
+        .map_err(|e| format!("Le moteur {label} téléchargé ne démarre pas sur ce PC : {e}"))?;
+    if !help.to_lowercase().contains(marker) {
+        return Err(format!("Le moteur {label} téléchargé a démarré mais ne répond pas comme attendu (fichier corrompu ou incompatible avec ce PC) : réessaie l'installation."));
+    }
+    Ok(())
+}
+
 pub fn install(hf: &Hf, dir: &Path, want_llama: bool, want_sd: bool, state: &Mutex<EngineJob>) -> Result<Found, String> {
     set(state, |s| *s = EngineJob { active: true, message: "Recherche de la dernière version…".into(), ..Default::default() });
     let mut found = Found::default();
     if want_llama {
         let (url, _) = llama_source(hf);
         one(hf, &url, &dir.join("llama"), state, "llama.cpp (texte)")?;
-        found.llama = Some(find_exe(&dir.join("llama"), &LLAMA_NAMES).ok_or("llama-server introuvable dans l'archive téléchargée.")?);
+        let exe = find_exe(&dir.join("llama"), &LLAMA_NAMES).ok_or("llama-server introuvable dans l'archive téléchargée.")?;
+        verify(&exe, "llama.cpp (texte)", "--model", state)?;
+        found.llama = Some(exe);
     }
     if want_sd {
         let (url, _) = sd_source(hf);
         one(hf, &url, &dir.join("sd"), state, "stable-diffusion.cpp (images)")?;
-        found.sd = Some(find_exe(&dir.join("sd"), &SD_NAMES).ok_or("sd-cli introuvable dans l'archive téléchargée.")?);
+        let exe = find_exe(&dir.join("sd"), &SD_NAMES).ok_or("sd-cli introuvable dans l'archive téléchargée.")?;
+        verify(&exe, "stable-diffusion.cpp (images)", "prompt", state)?;
+        found.sd = Some(exe);
     }
     Ok(found)
 }
