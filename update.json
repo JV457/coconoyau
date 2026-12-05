@@ -1,7 +1,7 @@
 {
   "version": "2.9.15",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Quand tu génères une image, ton message apparaît maintenant comme une vraie bulle de discussion (comme pour le texte) : tu revois toujours clairement ce que tu as tapé. Voir RELEASES.md.",
+  "notes": "Correction : la version 2.9.15 proposait une fausse « révision disponible » en boucle à cause d'une empreinte incorrecte dans update.json (c'était celle de l'installateur, pas celle du programme). Empreinte corrigée. Voir RELEASES.md.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "fad7c63c56666a88cd402039c4953429eb28a264654ede1dd7cea8e60050d151"
+  "exe_sha256": "3ffda1e8830310a6c53501328e84edc3d874dd91dd819522523ee68c89540189"
 }
