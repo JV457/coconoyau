@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=CocoNoyau
+Comment=IA locale (texte, images) a partir de modeles Hugging Face
+Exec=coconoyau
+Terminal=false
+Categories=Utility;

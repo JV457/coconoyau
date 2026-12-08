@@ -1,0 +1,21 @@
+# Maintainer: JV457
+# Paquet binaire : télécharge l'exécutable déjà compilé (dist/CocoNoyau-Linux-x86_64.tar.gz),
+# ne recompile rien. Simple et rapide à installer, même sur un vieux PC.
+pkgname=coconoyau
+pkgver=2.9.20
+pkgrel=1
+pkgdesc="Chercher, vérifier, télécharger et lancer des modèles d'IA en local (texte et images)"
+arch=('x86_64')
+url="https://github.com/JV457/coconoyau"
+license=('custom')
+depends=('webkit2gtk-4.1' 'gtk3')
+source=("coconoyau-$pkgver.tar.gz::https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
+        "coconoyau.desktop")
+sha256sums=('176bf49d87c671ec0af2f193e71df8486a169ec2437b8e6d52bfb73234b69f0a'
+            'SKIP')
+
+package() {
+  install -Dm755 "$srcdir/coconoyau" "$pkgdir/usr/bin/coconoyau"
+  install -Dm644 "$srcdir/LISEZMOI.txt" "$pkgdir/usr/share/doc/$pkgname/LISEZMOI.txt"
+  install -Dm644 "$srcdir/coconoyau.desktop" "$pkgdir/usr/share/applications/coconoyau.desktop"
+}
