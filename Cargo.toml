@@ -1,6 +1,6 @@
 [package]
 name = "coconoyau"
-version = "2.9.19"
+version = "2.9.20"
 edition = "2021"
 description = "Chercher, verifier, telecharger et lancer des modeles d'IA en local"
 
@@ -18,17 +18,20 @@ nvml-wrapper = "0.12"                  # charge nvml.dll a l'execution (NVIDIA)
 rayon = "1.10"                          # calcul parallele sur tous les coeurs
 memmap2 = "0.9"                         # lecture du disque couche par couche
 half = "2"                              # nombres F16 / BF16
-zip = { version = "2", default-features = false, features = ["deflate"] } # décompression des moteurs téléchargés
+zip = { version = "2", default-features = false, features = ["deflate"] } # décompression des archives .zip des moteurs
+tar = "0.4"                             # décompression des archives .tar.gz (moteurs Linux)
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] } # gzip en Rust pur, aucune bibliotheque C
 
-# Sous Linux (essais seulement), cette option est nécessaire pour recevoir le contenu des demandes.
+# Cette option est nécessaire sous Linux pour recevoir le contenu des demandes (protocole interne « coco »).
 [target.'cfg(target_os = "linux")'.dependencies]
 wry = { version = "0.58", features = ["linux-body"] }
+rfd = "0.17"                            # fenêtre "Parcourir..." native (portail XDG : pas de conflit avec la version de GTK utilisée par l'affichage)
 
 [features]
 dev-server = ["dep:tiny_http"]
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"                            # pause / reprise du moteur (essais sous Linux)
+libc = "0.2"                            # pause / reprise du moteur, et droits d'exécution des moteurs décompressés
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

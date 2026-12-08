@@ -1,5 +1,5 @@
-//! Fenêtre native "Parcourir..." (crate rfd, Windows).
-#[cfg(windows)]
+//! Fenêtre native "Parcourir..." (crate rfd : Win32 sous Windows, GTK sous Linux).
+#[cfg(any(windows, target_os = "linux"))]
 pub fn pick(file: bool) -> Result<Option<String>, String> {
     use std::sync::Mutex;
     // Une seule fenêtre à la fois, pour ne pas bloquer tout le serveur.
@@ -10,7 +10,7 @@ pub fn pick(file: bool) -> Result<Option<String>, String> {
     Ok(chosen.map(|p| p.display().to_string()))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pick(_file: bool) -> Result<Option<String>, String> {
-    Err("« Parcourir » n'existe que dans la version Windows : colle le chemin à la main.".into())
+    Err("« Parcourir » n'existe que dans les versions Windows et Linux : colle le chemin à la main.".into())
 }

@@ -1,7 +1,7 @@
 {
-  "version": "2.9.19",
+  "version": "2.9.20",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Petit correctif : la recherche de modèles (onglet « Chercher des modèles ») précise maintenant que la musique ne se trouve pas là, et redirige vers l'onglet Musique. Voir RELEASES.md.",
+  "notes": "Première version Linux (Arch et dérivés) : télécharger CocoNoyau-Linux-x86_64.tar.gz sur la page GitHub. Côté Windows : aucun changement de comportement, juste la base de code commune mise à jour. Voir RELEASES.md.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "bb903a0ceab066b1e9dbdf90d8eda0dc290538b9870c328cc429bc547de62c24"
+  "exe_sha256": "d60183723cd52784898d6cafb791f224a631d7082326f48ab3c3541dde8fa33c"
 }

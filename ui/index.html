@@ -519,7 +519,7 @@ function waitBox(){
  return{node:box,update(r){const k=r.tokens+'/'+r.read_pct;if(k!==key){key=k;at=performance.now()}last=r;draw()},remove(){clearInterval(clock);box.remove()}}}
 
 /* ---------- Suivi en direct ---------- */
-let wasDownloading=false,wasZipping=false,engine=null,bubble=null,waiting=false,replyId=0,replyChat=null,loading=null,waitCard=null,zipHidden='';
+let wasDownloading=false,wasZipping=false,engine=null,bubble=null,waiting=false,replyId=0,replyChat=null,loading=null,waitCard=null,zipHidden='',musicUiDone=false;
 const busy=()=>!!(loading||waiting||imgJob||musicJob);
 function setBusy(){$('#send').classList.toggle('hide',busy());$('#chatstop').classList.toggle('hide',!busy())}
 function render(s){
@@ -553,6 +553,13 @@ function render(s){
  renderEngine(s.engine);
  const r=s.reply;
  updateImageCard(s.engine);
+ if(!musicUiDone&&s.music_available===false){
+  // audio.cpp (moteur de la Musique) n'existe pas sous Linux : on masque l'onglet
+  // plutôt que de laisser l'utilisateur cliquer dans une impasse.
+  $('[data-tab="music"]').classList.add('hide');
+  if(view==='music')tab('search');
+  musicUiDone=true
+ }
  updateMusicCard(s.engine);
  if(!$('#t-music').classList.contains('hide'))renderMusicSetup(s);
  if(waiting&&bubble&&r.id===replyId){

@@ -12,6 +12,14 @@ Chercher, vérifier, télécharger et lancer des modèles d'IA en local. Un seul
 4. **Chercher des modèles** : un nom, `auteur/modèle` ou un lien Hugging Face. Télécharge le fichier ⭐.
 5. **Nouveau chat** : choisis le modèle en bas, écris, appuie sur Entrée. Le modèle se charge tout seul.
 
+## Démarrer (Linux : Arch, Manjaro, EndeavourOS et dérivés)
+
+1. Installe les dépendances : `sudo pacman -S webkit2gtk-4.1 gtk3`.
+2. Télécharge `CocoNoyau-Linux-x86_64.tar.gz` (voir Releases), extrais-le, puis `chmod +x coconoyau && ./coconoyau`. C'est un seul fichier, l'interface est intégrée dedans.
+3. Mêmes étapes que sous Windows pour les moteurs (Réglages, Chercher des modèles, Nouveau chat), mais les archives à télécharger sont différentes : llama.cpp en `bin-ubuntu-x64.tar.gz` et stable-diffusion.cpp en `-x86_64.zip` (CocoNoyau les repère et les installe tout seul en un clic, comme sous Windows).
+
+Limites de cette version Linux : pas d'onglet Musique (le moteur audio.cpp n'a pas de version Linux), pas de détection de carte graphique AMD/Intel (NVIDIA seulement), et pas de mise à jour en un clic (retélécharger l'archive à la main pour l'instant).
+
 ## L'interface (organisée comme Ollama)
 
 - À gauche : nouveau chat, pages, historique des conversations, « Mon PC » (CPU, RAM, GPU, disque).

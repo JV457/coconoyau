@@ -174,6 +174,8 @@ impl App {
             "update": self.update.lock().unwrap().clone(),
             "music": self.music.lock().unwrap().clone(),
             "audio_exe": !self.config.read().unwrap().audio_exe.trim().is_empty() && std::path::Path::new(&self.config.read().unwrap().audio_exe).is_file(),
+            // audio.cpp (moteur de la Musique) n'a pas de version Linux : l'onglet se masque côté UI.
+            "music_available": !cfg!(target_os = "linux"),
         })
     }
 

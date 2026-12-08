@@ -9,3 +9,5 @@ cle-privee*
 installeur/assets/coconoyau.exe
 installeur/assets/WebView2Loader.dll
 installeur/assets/musique.mp3
+dist_linux/
+dist_new/
