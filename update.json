@@ -1,7 +1,7 @@
 {
-  "version": "2.9.20",
+  "version": "2.9.21",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Première version Linux (Arch et dérivés) : télécharger CocoNoyau-Linux-x86_64.tar.gz sur la page GitHub. Côté Windows : aucun changement de comportement, juste la base de code commune mise à jour. Voir RELEASES.md.",
+  "notes": "Corrige un bug sous Linux : cliquer « Mettre à jour » affichait « Permission non accordée » sans rien faire (le bouton essayait de lancer un installateur Windows). Il ouvre maintenant la page GitHub, comme prévu. Côté Windows : aucun changement de comportement.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "d60183723cd52784898d6cafb791f224a631d7082326f48ab3c3541dde8fa33c"
+  "exe_sha256": "e8807104a0f6943040885776957e6deb508121410c627ff6c778724461454c10"
 }

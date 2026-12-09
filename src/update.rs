@@ -141,7 +141,11 @@ fn from_manifest(m: Manifest) -> Info {
     Info {
         current: CURRENT.into(), available, rebuild, build: m.exe_sha256.chars().take(8).collect(),
         latest: m.version.trim_start_matches(['v', 'V']).into(), notes: m.notes.chars().take(1200).collect(),
-        url: if safe_url(&m.url) { m.url } else { String::new() },
+        // update.json pointe vers un installateur Windows (.exe) : sous Linux, le télécharger et
+        // essayer de le lancer échouerait à coup sûr (fichier non reconnu comme exécutable → « Permission
+        // non accordée »). On laisse donc l'adresse vide, ce qui fait afficher « ouvre la page de la
+        // version » au lieu de tenter une installation en un clic vouée à l'échec.
+        url: if !cfg!(target_os = "linux") && safe_url(&m.url) { m.url } else { String::new() },
         page: if safe_url(&m.page) { m.page } else { String::new() },
     }
 }
@@ -276,6 +280,25 @@ mod tests {
     #[test]
     fn manifest_url_points_to_update_json_on_main() {
         assert_eq!(manifest_url("JV457/coconoyau"), "https://raw.githubusercontent.com/JV457/coconoyau/main/update.json");
+    }
+
+    // update.json pointe toujours vers un installateur Windows (.exe) : sous Linux, le proposer en
+    // un clic téléchargerait un fichier inutilisable et le lancement échouerait (« Permission non
+    // accordée », vu en vrai sur un poste Arch). from_manifest() doit donc renvoyer une adresse vide
+    // sur Linux, pour que l'appli propose d'ouvrir la page au lieu de tenter l'installation.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn manifest_installer_url_is_hidden_on_linux() {
+        let m = Manifest {
+            version: "9.9.9".into(),
+            url: "https://example.com/CocoNoyau-Installer.exe".into(),
+            notes: String::new(),
+            page: "https://example.com/page".into(),
+            exe_sha256: String::new(),
+        };
+        let info = from_manifest(m);
+        assert_eq!(info.url, "");
+        assert_eq!(info.page, "https://example.com/page"); // la page, elle, reste proposée
     }
 
     #[test]
