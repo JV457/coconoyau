@@ -137,7 +137,14 @@ fn from_release(r: Release) -> Info {
 }
 
 fn from_manifest(m: Manifest) -> Info {
-    let (available, rebuild) = decide(&m.version, CURRENT, &m.exe_sha256, own_sha256().as_deref());
+    // exe_sha256 (update.json) est toujours le hash de l'installateur Windows : le comparer au hash
+    // du binaire actuellement lancé n'a de sens que sous Windows. Sous Linux, le binaire local est un
+    // ELF, donc son hash ne correspondra JAMAIS à celui d'un .exe Windows — même juste après une mise à
+    // jour réussie. Sans ce garde-fou, le badge « révision disponible » resterait allumé en permanence
+    // sur Linux. On ignore donc own_sha256() sur Linux : seule une version strictement plus récente
+    // déclenche une notification.
+    let own = if cfg!(target_os = "linux") { None } else { own_sha256() };
+    let (available, rebuild) = decide(&m.version, CURRENT, &m.exe_sha256, own.as_deref());
     Info {
         current: CURRENT.into(), available, rebuild, build: m.exe_sha256.chars().take(8).collect(),
         latest: m.version.trim_start_matches(['v', 'V']).into(), notes: m.notes.chars().take(1200).collect(),
@@ -299,6 +306,29 @@ mod tests {
         let info = from_manifest(m);
         assert_eq!(info.url, "");
         assert_eq!(info.page, "https://example.com/page"); // la page, elle, reste proposée
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn no_false_rebuild_notice_on_linux_same_version() {
+        // exe_sha256 dans update.json est TOUJOURS le hash du .exe Windows, jamais celui du binaire
+        // Linux en cours d'exécution. Avant ce correctif, own_sha256() (hash de l'ELF Linux) ne
+        // pouvait donc jamais correspondre à exe_sha256, même juste après une mise à jour réussie :
+        // decide() renvoyait alors rebuild=true pour toujours, et l'appli affichait en permanence
+        // « révision disponible » sous Linux, même à jour. Ce test fixe un hash Windows factice (donc
+        // garanti différent du hash du binaire de test Linux) à la même version que CURRENT, et vérifie
+        // qu'aucune notification n'apparaît.
+        let m = Manifest {
+            version: CURRENT.into(),
+            url: String::new(),
+            notes: String::new(),
+            page: String::new(),
+            // 64 caractères hex, mais ne correspond à aucun binaire réel : simule le hash Windows.
+            exe_sha256: "0".repeat(64),
+        };
+        let info = from_manifest(m);
+        assert!(!info.available, "pas de notification quand la version publiée == version installée, sous Linux");
+        assert!(!info.rebuild, "le hash Windows de update.json ne doit jamais être comparé au binaire Linux en cours d'exécution");
     }
 
     #[test]
