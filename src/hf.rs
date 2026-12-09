@@ -102,11 +102,16 @@ pub fn split_part(path: &str) -> Option<(String, u32)> {
 pub fn is_companion(path: &str) -> bool {
     let p = path.to_lowercase();
     let file = p.rsplit('/').next().unwrap_or(&p);
-    const DIRS: [&str; 8] = ["unet/", "vae/", "text_encoder", "transformer/", "safety_checker/", "controlnet/", "loras/", "lora/"];
+    const DIRS: [&str; 10] = ["unet/", "vae/", "text_encoder", "transformer/", "safety_checker/", "controlnet/", "loras/", "lora/", "embeddings/", "embedding/"];
     // Encodeurs de texte (T5, CLIP, Qwen-VL…) : des pièces d'un modèle d'image, pas une image à elles seules.
     file.contains("textencoder") || file.contains("text-encoder") || file.contains("text_encoder") || file.contains("t5xxl") || file.contains("clip_l") || file.contains("clip_g")
         || file.contains("mmproj") || file.starts_with("ae.") || file.contains("vae") || file.contains("lora")
         || file.contains("imatrix")
+        // Embeddings textuelles ("textual inversion") : de petits fichiers (souvent en lot
+        // "embeddings/", comme les négatifs qu'ajoutent certains dépôts de génération d'image)
+        // qui ne contiennent pas un modèle complet et font donc échouer stable-diffusion.cpp
+        // avec « cannot identify model family » s'ils sont pris pour le modèle principal.
+        || file.contains("embedding")
         // "mtp-" : petit modèle d'accélération, inutilisable tout seul.
         || file.starts_with("mtp-") || p.starts_with("mtp/") || p.contains("/mtp/") || DIRS.iter().any(|d| p.contains(d))
 }
@@ -371,6 +376,11 @@ mod tests {
         assert!(is_companion("MTP/mtp-Qwen3.8-27B-Q4_0.gguf"));
         assert!(is_companion("imatrix_unsloth.gguf"));
         assert!(!is_companion("Qwen3.8-27B-UD-Q4_K_M.gguf"));
+        // Vu en vrai chez l'utilisateur : stable-diffusion.cpp plantait avec « cannot identify
+        // model family » car ce fichier (une embedding négative, pas un modèle complet) était
+        // proposé comme modèle principal à lancer.
+        assert!(is_companion("embeddings/ChatrXL_Anatomy_Negatives_V1_PRO.safetensors"));
+        assert!(is_companion("chatrlabs__ChatrXL-Uncensored/embeddings/ChatrXL_Anatomy_Negatives_V1_PRO.safetensors"));
         assert!(!chat_capable(Some("text-to-speech")));
         assert!(chat_capable(Some("image-text-to-text")) && chat_capable(Some("text-generation")) && chat_capable(None));
     }

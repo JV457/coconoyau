@@ -1,7 +1,9 @@
 {
-  "version": "2.9.22",
+  "version": "2.9.23",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Corrige un faux positif sous Linux : la pastille « révision disponible » restait allumée en permanence même une fois déjà à jour. En cause : la vérification comparait le hash du binaire Linux en cours d'exécution à celui de l'installateur Windows (toujours différent, forcément). Cette comparaison ne se fait plus que sous Windows. Côté Windows : aucun changement de comportement.",
+  "notes": "Deux correctifs/nouveautés :\n1) Un fichier « embedding » (ex. une embedding négative) n'est plus proposé comme modèle principal à lancer : stable-diffusion.cpp échouait avec « cannot identify model family » quand ça arrivait. Il est maintenant classé comme une pièce d'un modèle (comme un LoRA ou un VAE).\n2) Mise à jour en un clic enfin disponible sous Linux : paquet pacman (mot de passe demandé par une fenêtre système) ou archive portable (aucun mot de passe). Avant, Linux ne proposait que d'ouvrir la page du projet.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "857a4bc0b9b58f7a88639f6ea165eefb7723e90b0b81fd622289dbfef4f1d4ab"
+  "exe_sha256": "07f7eb3a71a44caedcfa18d0d40edbaad3fa507ebb729ec00c0bbcbdef024b1b",
+  "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.23-1-x86_64.pkg.tar.zst",
+  "linux_tar_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
 }

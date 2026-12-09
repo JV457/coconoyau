@@ -187,7 +187,7 @@ fn unzip(zip_path: &Path, dest: &Path) -> Result<(), String> {
 
 /// Décompresse un .tar.gz (builds Linux de llama.cpp), même protection contre les chemins dangereux
 /// que `unzip` ; le format .tar garde lui-même le droit d'exécution Unix, qu'on reconfirme par sécurité.
-fn untar_gz(archive_path: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) fn untar_gz(archive_path: &Path, dest: &Path) -> Result<(), String> {
     let gz = flate2::read::GzDecoder::new(File::open(archive_path).map_err(|e| e.to_string())?);
     let mut archive = tar::Archive::new(gz);
     for entry in archive.entries().map_err(|e| format!("Archive illisible : {e}"))? {

@@ -62,6 +62,28 @@ struct Manifest {
     #[serde(default)] page: String,
     /// Empreinte SHA-256 de coconoyau.exe publié : détecte un changement même si le numéro est resté le même.
     #[serde(default)] exe_sha256: String,
+    /// Paquet Arch (.pkg.tar.zst) : installé avec `pkexec pacman -U` quand CocoNoyau tourne depuis /usr
+    /// (installation via le paquet pacman, fichiers appartenant à root).
+    #[serde(default)] linux_pkg_url: String,
+    /// Archive portable (.tar.gz) : remplace directement l'exécutable quand CocoNoyau tourne depuis un
+    /// dossier personnel (archive extraite à la main, fichiers appartenant à la personne).
+    #[serde(default)] linux_tar_url: String,
+}
+
+/// Comment CocoNoyau a été installé sous Linux, deviné d'après l'emplacement de l'exécutable en cours :
+/// - sous /usr/ (ex. /usr/bin/coconoyau) : le paquet Arch (pacman) — fichiers appartenant à root, la mise
+///   à jour demande donc un mot de passe (fenêtre système, via pkexec/polkit) ;
+/// - ailleurs (dossier personnel) : l'archive portable — fichiers appartenant à la personne, aucun mot
+///   de passe nécessaire, juste remplacer le fichier.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LinuxInstall { Pacman, Portable }
+
+fn install_mode_from_path(p: &Path) -> LinuxInstall {
+    if p.starts_with("/usr/") { LinuxInstall::Pacman } else { LinuxInstall::Portable }
+}
+
+fn linux_install() -> LinuxInstall {
+    std::env::current_exe().map_or(LinuxInstall::Portable, |p| install_mode_from_path(&p))
 }
 
 /// Empreinte SHA-256 de ce programme (calculée une seule fois, ~3 Mo lus : négligeable).
@@ -145,14 +167,18 @@ fn from_manifest(m: Manifest) -> Info {
     // déclenche une notification.
     let own = if cfg!(target_os = "linux") { None } else { own_sha256() };
     let (available, rebuild) = decide(&m.version, CURRENT, &m.exe_sha256, own.as_deref());
+    // Sous Linux, le fichier à proposer dépend de la façon dont CocoNoyau a été installé : paquet
+    // pacman (linux_pkg_url, installé via pkexec) ou archive portable (linux_tar_url, remplacée
+    // directement). Si le fichier adapté n'est pas publié (ancien update.json, ou aucun des deux
+    // champs rempli), l'adresse reste vide et l'appli propose seulement d'ouvrir la page.
+    let url = if cfg!(target_os = "linux") {
+        let candidate = match linux_install() { LinuxInstall::Pacman => &m.linux_pkg_url, LinuxInstall::Portable => &m.linux_tar_url };
+        if safe_url(candidate) { candidate.clone() } else { String::new() }
+    } else if safe_url(&m.url) { m.url.clone() } else { String::new() };
     Info {
         current: CURRENT.into(), available, rebuild, build: m.exe_sha256.chars().take(8).collect(),
         latest: m.version.trim_start_matches(['v', 'V']).into(), notes: m.notes.chars().take(1200).collect(),
-        // update.json pointe vers un installateur Windows (.exe) : sous Linux, le télécharger et
-        // essayer de le lancer échouerait à coup sûr (fichier non reconnu comme exécutable → « Permission
-        // non accordée »). On laisse donc l'adresse vide, ce qui fait afficher « ouvre la page de la
-        // version » au lieu de tenter une installation en un clic vouée à l'échec.
-        url: if !cfg!(target_os = "linux") && safe_url(&m.url) { m.url } else { String::new() },
+        url,
         page: if safe_url(&m.page) { m.page } else { String::new() },
     }
 }
@@ -206,8 +232,16 @@ fn set(state: &Mutex<UpdateJob>, f: impl FnOnce(&mut UpdateJob)) { f(&mut state.
 /// Nom de fichier sûr pour l'installateur téléchargé.
 fn target_path(dir: &Path) -> PathBuf { dir.join("CocoNoyau-Installer-maj.exe") }
 
-/// Télécharge l'installateur dans le dossier temporaire, puis le lance. L'ancien exe n'est jamais touché avant l'installation.
+/// Télécharge et installe la mise à jour ; se sépare en deux chemins totalement différents selon le
+/// système, puisque Windows (installateur .exe) et Linux (paquet pacman ou archive portable) n'ont
+/// rien en commun dans la façon d'appliquer un nouveau fichier.
 pub fn download_and_launch(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Result<(), String> {
+    if cfg!(target_os = "linux") { return download_and_apply_linux(hf, url, state); }
+    download_and_launch_windows(hf, url, state)
+}
+
+/// Télécharge l'installateur dans le dossier temporaire, puis le lance. L'ancien exe n'est jamais touché avant l'installation.
+fn download_and_launch_windows(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Result<(), String> {
     if !safe_url(url) { return Err("Adresse de téléchargement refusée (https obligatoire).".into()); }
     set(state, |s| *s = UpdateJob { active: true, message: "Téléchargement de la mise à jour…".into(), ..Default::default() });
     let result = (|| -> Result<(), String> {
@@ -244,6 +278,104 @@ pub fn download_and_launch(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Resu
     })();
     match result {
         Ok(()) => { set(state, |s| { s.active = false; s.launched = true; s.message = "Installateur lancé.".into(); }); Ok(()) }
+        Err(e) => { set(state, |s| { s.active = false; s.error = Some(e.clone()); }); Err(e) }
+    }
+}
+
+/// Télécharge le fichier adapté (déjà choisi par `from_manifest` selon le mode d'installation deviné :
+/// voir `LinuxInstall`), puis l'installe :
+/// - **paquet pacman** (CocoNoyau tourne depuis /usr/) : `pkexec pacman -U`. `pkexec` ouvre lui-même la
+///   fenêtre système de mot de passe (l'agent polkit du bureau : GNOME, KDE, XFCE…) — CocoNoyau ne voit
+///   jamais le mot de passe, ne le demande jamais dans sa propre fenêtre, et ne peut pas le lire. Si
+///   aucun agent graphique n'est disponible (bureau minimal sans polkit), `pkexec` échoue proprement
+///   tout de suite au lieu d'attendre une saisie dans un terminal qui n'existe pas (stdin coupé exprès).
+/// - **archive portable** (dossier personnel) : les fichiers appartiennent déjà à la personne, donc
+///   aucun mot de passe n'est nécessaire — l'exécutable est simplement remplacé sur place (ce qui
+///   fonctionne même pendant que CocoNoyau tourne : Linux garde l'ancien fichier en mémoire pour le
+///   processus en cours, et le nouveau fichier ne sert qu'au prochain lancement).
+/// Dans les deux cas, une fois l'installation terminée, un nouvel exemplaire de CocoNoyau est relancé
+/// avant que celui-ci ne se ferme (via le même mécanisme qu'aujourd'hui : `launched: true` fait que la
+/// fenêtre appelle `quit` après un court délai), pour un résultat identique à Windows : l'appli se ferme
+/// puis se rouvre toute seule, sans rien à faire.
+fn download_and_apply_linux(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Result<(), String> {
+    if !safe_url(url) { return Err("Adresse de téléchargement refusée (https obligatoire).".into()); }
+    set(state, |s| *s = UpdateJob { active: true, message: "Téléchargement de la mise à jour…".into(), ..Default::default() });
+    let is_pkg = url.ends_with(".pkg.tar.zst");
+    let result = (|| -> Result<(), String> {
+        let mut res = hf.get(url, None)?;
+        let total = res.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        set(state, |s| s.total = total);
+        let dir = std::env::temp_dir();
+        let name = if is_pkg { "coconoyau-maj.pkg.tar.zst" } else { "coconoyau-maj.tar.gz" };
+        let path = dir.join(name);
+        let part = dir.join(format!("{name}.part"));
+        let mut file = File::create(&part).map_err(|e| format!("Écriture impossible : {e}"))?;
+        let mut reader = res.body_mut().as_reader();
+        let mut buf = vec![0u8; 128 * 1024];
+        let mut head = [0u8; 4];
+        let mut got = 0u64;
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("Téléchargement interrompu : {e}"))?;
+            if n == 0 { break; }
+            if got < 4 { for (i, b) in buf[..n].iter().take(4 - got as usize).enumerate() { head[got as usize + i] = *b; } }
+            got += n as u64;
+            file.write_all(&buf[..n]).map_err(|e| format!("Écriture impossible : {e}"))?;
+            set(state, |s| s.done = got);
+        }
+        drop(file);
+        // Garde-fous : fichier complet et vrai format attendu (zstd pour le paquet, gzip pour l'archive).
+        let good_magic = if is_pkg { head == [0x28, 0xB5, 0x2F, 0xFD] } else { head[..2] == [0x1F, 0x8B] };
+        if (total > 0 && got != total) || got < 1024 || !good_magic {
+            let _ = std::fs::remove_file(&part);
+            return Err("Le fichier téléchargé est incomplet ou n'est pas un fichier valide : mise à jour annulée.".into());
+        }
+        let _ = std::fs::remove_file(&path);
+        std::fs::rename(&part, &path).map_err(|e| format!("Écriture impossible : {e}"))?;
+
+        if is_pkg {
+            set(state, |s| s.message = "Confirmation du mot de passe (une fenêtre système va s'ouvrir)…".into());
+            let status = std::process::Command::new("pkexec")
+                .args(["pacman", "-U", "--noconfirm"]).arg(&path)
+                .stdin(std::process::Stdio::null())
+                .status()
+                .map_err(|e| format!(
+                    "« pkexec » introuvable ou inutilisable : {e}. Installe le paquet toi-même avec : sudo pacman -U {}",
+                    path.display()
+                ))?;
+            let _ = std::fs::remove_file(&path);
+            if !status.success() {
+                return Err("Installation annulée ou refusée (mot de passe incorrect, ou fenêtre fermée).".into());
+            }
+        } else {
+            set(state, |s| s.message = "Installation de la mise à jour…".into());
+            let current = std::env::current_exe().map_err(|e| format!("Emplacement du programme introuvable : {e}"))?;
+            let exe_dir = current.parent().ok_or("Dossier du programme introuvable.")?;
+            let extract_dir = dir.join("coconoyau-maj-extrait");
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            let extracted = crate::engines::untar_gz(&path, &extract_dir);
+            let _ = std::fs::remove_file(&path);
+            extracted?;
+            let new_bin = extract_dir.join("coconoyau");
+            if !new_bin.is_file() {
+                let _ = std::fs::remove_dir_all(&extract_dir);
+                return Err("Archive de mise à jour invalide : exécutable introuvable dedans.".into());
+            }
+            let staged = exe_dir.join("coconoyau.nouveau");
+            let copied = std::fs::copy(&new_bin, &staged).map_err(|e| format!("Écriture impossible : {e}"));
+            let _ = std::fs::remove_dir_all(&extract_dir);
+            copied?;
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)); }
+            std::fs::rename(&staged, &current).map_err(|e| format!("Remplacement impossible : {e}"))?;
+        }
+
+        // Un nouvel exemplaire tourne déjà quand la fenêtre, un instant plus tard, ferme celui-ci.
+        let current = std::env::current_exe().map_err(|e| format!("Emplacement du programme introuvable : {e}"))?;
+        std::process::Command::new(&current).spawn().map_err(|e| format!("Mise à jour installée, mais impossible de relancer CocoNoyau tout seul : relance-le toi-même. ({e})"))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => { set(state, |s| { s.active = false; s.launched = true; s.message = "Mise à jour installée.".into(); }); Ok(()) }
         Err(e) => { set(state, |s| { s.active = false; s.error = Some(e.clone()); }); Err(e) }
     }
 }
@@ -289,23 +421,49 @@ mod tests {
         assert_eq!(manifest_url("JV457/coconoyau"), "https://raw.githubusercontent.com/JV457/coconoyau/main/update.json");
     }
 
-    // update.json pointe toujours vers un installateur Windows (.exe) : sous Linux, le proposer en
+    // update.json pointe par défaut vers un installateur Windows (.exe) : sous Linux, le proposer en
     // un clic téléchargerait un fichier inutilisable et le lancement échouerait (« Permission non
-    // accordée », vu en vrai sur un poste Arch). from_manifest() doit donc renvoyer une adresse vide
-    // sur Linux, pour que l'appli propose d'ouvrir la page au lieu de tenter l'installation.
+    // accordée », vu en vrai sur un poste Arch). from_manifest() doit donc ignorer `url` (le champ
+    // Windows) sur Linux, et ne rien proposer tant qu'aucun fichier Linux n'est publié.
     #[test]
     #[cfg(target_os = "linux")]
-    fn manifest_installer_url_is_hidden_on_linux() {
+    fn windows_installer_url_is_ignored_on_linux() {
         let m = Manifest {
             version: "9.9.9".into(),
             url: "https://example.com/CocoNoyau-Installer.exe".into(),
             notes: String::new(),
             page: "https://example.com/page".into(),
             exe_sha256: String::new(),
+            linux_pkg_url: String::new(),
+            linux_tar_url: String::new(),
         };
         let info = from_manifest(m);
         assert_eq!(info.url, "");
         assert_eq!(info.page, "https://example.com/page"); // la page, elle, reste proposée
+    }
+
+    #[test]
+    fn install_mode_is_guessed_from_the_executable_path() {
+        // /usr/… : le paquet pacman (fichiers à root, mise à jour via pkexec).
+        assert_eq!(install_mode_from_path(Path::new("/usr/bin/coconoyau")), LinuxInstall::Pacman);
+        // N'importe où ailleurs : une archive extraite à la main, dans un dossier personnel.
+        assert_eq!(install_mode_from_path(Path::new("/home/florient/CocoNoyau-app/coconoyau")), LinuxInstall::Portable);
+        assert_eq!(install_mode_from_path(Path::new("/opt/coconoyau/coconoyau")), LinuxInstall::Portable);
+    }
+
+    // Ce binaire de test tourne forcément depuis un dossier de build (jamais /usr/), donc from_manifest()
+    // est toujours en mode « archive portable » ici : on vérifie que linux_tar_url est bien repris tel
+    // quel dans info.url, et que linux_pkg_url (qui ne s'applique pas à ce mode) est ignoré.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn manifest_picks_the_portable_archive_url_in_tests() {
+        let m = Manifest {
+            version: "9.9.9".into(), url: String::new(), notes: String::new(), page: String::new(), exe_sha256: String::new(),
+            linux_pkg_url: "https://example.com/coconoyau.pkg.tar.zst".into(),
+            linux_tar_url: "https://example.com/CocoNoyau-Linux-x86_64.tar.gz".into(),
+        };
+        let info = from_manifest(m);
+        assert_eq!(info.url, "https://example.com/CocoNoyau-Linux-x86_64.tar.gz");
     }
 
     #[test]
@@ -325,6 +483,8 @@ mod tests {
             page: String::new(),
             // 64 caractères hex, mais ne correspond à aucun binaire réel : simule le hash Windows.
             exe_sha256: "0".repeat(64),
+            linux_pkg_url: String::new(),
+            linux_tar_url: String::new(),
         };
         let info = from_manifest(m);
         assert!(!info.available, "pas de notification quand la version publiée == version installée, sous Linux");
@@ -354,7 +514,7 @@ mod tests {
         assert!(i.available);
         assert_eq!(i.latest, "99.0.0");
         assert_eq!(i.url, "https://x/CocoNoyau-Installer.exe");
-        let m = from_manifest(Manifest { version: "0.0.1".into(), url: "http://evil.fr/a.exe".into(), notes: String::new(), page: String::new(), exe_sha256: String::new() });
+        let m = from_manifest(Manifest { version: "0.0.1".into(), url: "http://evil.fr/a.exe".into(), notes: String::new(), page: String::new(), exe_sha256: String::new(), linux_pkg_url: String::new(), linux_tar_url: String::new() });
         assert!(!m.available && m.url.is_empty());
     }
 }
