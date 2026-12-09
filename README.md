@@ -15,9 +15,10 @@ Chercher, vérifier, télécharger et lancer des modèles d'IA en local. Un seul
 ## Démarrer (Linux : Arch, Manjaro, EndeavourOS et dérivés)
 
 1. Installe les dépendances : `sudo pacman -S webkit2gtk-4.1 gtk3`.
-2. Deux façons d'installer :
-   - **Paquet Arch (`makepkg`)** : `git clone` ce dépôt, puis `cd packaging/arch && makepkg -si` — installe les dépendances et le programme tout seul (voir `packaging/arch/README.md`).
-   - **Archive manuelle** : télécharge `CocoNoyau-Linux-x86_64.tar.gz` (dossier `dist/`), extrais-le, puis `chmod +x coconoyau && ./coconoyau`. C'est un seul fichier, l'interface est intégrée dedans.
+2. Trois façons d'installer :
+   - **Paquet déjà construit (le plus simple)** : télécharge `coconoyau-*-x86_64.pkg.tar.zst` (dossier `dist/`), puis `sudo pacman -U coconoyau-*-x86_64.pkg.tar.zst`. Rien à compiler, une seule commande.
+   - **Paquet Arch via `makepkg`** : `git clone` ce dépôt, puis `cd packaging/arch && makepkg -si` — construit le paquet et installe les dépendances tout seul (voir `packaging/arch/README.md`). Recommandé si tu veux vérifier/adapter le `PKGBUILD` toi-même.
+   - **Archive manuelle** : télécharge `CocoNoyau-Linux-x86_64.tar.gz` (dossier `dist/`), extrais-le dans un dossier à toi, puis `chmod +x coconoyau && ./coconoyau`. C'est un seul fichier, l'interface est intégrée dedans.
 3. Mêmes étapes que sous Windows pour les moteurs (Réglages, Chercher des modèles, Nouveau chat), mais les archives à télécharger sont différentes : llama.cpp en `bin-ubuntu-x64.tar.gz` et stable-diffusion.cpp en `-x86_64.zip` (CocoNoyau les repère et les installe tout seul en un clic, comme sous Windows).
 
 Limites de cette version Linux : pas d'onglet Musique (le moteur audio.cpp n'a pas de version Linux), pas de détection de carte graphique AMD/Intel (NVIDIA seulement), et pas de mise à jour en un clic (retélécharger l'archive à la main pour l'instant).
