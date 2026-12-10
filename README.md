@@ -140,4 +140,23 @@ Une fenêtre propose « Mettre à jour / Plus tard / Ignorer cette version » ; 
 - Aucun filtre de mots sur les prompts. Seul le reformulateur (modèle de texte) refuse les demandes concernant des mineurs.
 
 ## Mises à jour sans « release »
-Si le dépôt n'a pas de release, l'appli lit `update.json` à la racine de la branche `main` (`{"version","url","notes","page"}`) ; `url` pointe vers `dist/CocoNoyau-Installer.exe` du dépôt. Le dépôt doit être public.
+Si le dépôt n'a pas de release, l'appli lit `update.json` à la racine de la branche `main` :
+```json
+{
+  "version": "2.9.23",
+  "url": "https://…/dist/CocoNoyau-Installer.exe",
+  "notes": "…",
+  "page": "https://github.com/JV457/coconoyau",
+  "exe_sha256": "…",
+  "linux_pkg_url": "https://…/dist/coconoyau-2.9.23-1-x86_64.pkg.tar.zst",
+  "linux_tar_url": "https://…/dist/CocoNoyau-Linux-x86_64.tar.gz"
+}
+```
+`url` (installateur Windows), `linux_pkg_url` (paquet Arch `.pkg.tar.zst`) et `linux_tar_url` (archive portable Linux `.tar.gz`) peuvent tous les trois pointer vers un fichier du dossier `dist/` de ce dépôt — aucune release GitHub n'est nécessaire, une simple branche `main` publique suffit.
+
+**Installation/mise à jour sous Arch Linux sans passer par une release GitHub :**
+```
+curl -LO https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.23-1-x86_64.pkg.tar.zst
+sudo pacman -U coconoyau-2.9.23-1-x86_64.pkg.tar.zst
+```
+(remplace `2.9.23` par le numéro affiché dans `update.json` si une version plus récente est sortie). Une fois installé, le bouton **« Mettre à jour »** dans Réglages suffit ensuite pour les fois suivantes : CocoNoyau détecte l'installation via pacman et lance `pkexec pacman -U` tout seul (mot de passe demandé par une fenêtre système). Le dépôt doit rester public pour que ces adresses `raw.githubusercontent.com` restent accessibles sans authentification.
