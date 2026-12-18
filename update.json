@@ -1,9 +1,9 @@
 {
   "version": "2.9.28",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Suivi en direct de la double compression : barre de progression, tenseurs traités, vitesse (Mo/s), taille écrite et temps restant en temps réel pour sd-cli et llama-quantize.",
+  "notes": "- **Affichage en temps réel de la compression (`sd-cli` et `llama-quantize`) :**   - Lecture en flux sur `\\r` et `\\n` (pour capter les barres de `sd-cli -M convert` du type `|###| 1072/1130 - 36.17MB/s` qui ne faisaient pas de retour à la ligne).   - Affichage en direct du **pourcentage**, du **nombre de tenseurs traités**, de la **vitesse (Mo/s)**, de la **taille écrite sur le disque (`.part`)** et du **temps restant estimé**.   - Repli automatique sur la taille écrite du fichier `.part` si un moteur tamponne sa sortie.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "",
+  "exe_sha256": "4cfc059fb86903e3453a4c03d8ba24de2aff51d21bde6371d3d23b096ad168ee",
   "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.28-1-x86_64.pkg.tar.zst",
   "linux_tar_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
 }
