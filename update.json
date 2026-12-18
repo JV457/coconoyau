@@ -1,9 +1,9 @@
 {
   "version": "2.9.31",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Corrige la boucle de répétition du traducteur de prompts d'image : repeat_penalty, garde-fou anti-boucle, exclusion des petits modèles de code pour la traduction, et envoi direct du français pour Qwen Image 2.1 (encodeur multilingue natif).",
+  "notes": "- **Fin des prompts en boucle (`[woman:2.0] is nude` ×20) :**   - Ajout de `repeat_penalty` (`1.18` en réécriture/traduction, `1.08` en chat) dans `chat.rs` et interdiction d'inventer des poids `[mot:2.0]` dans `prompt.rs`.   - Garde-fou anti-boucle dans `ui/index.html` : si un traducteur répète une phrase en boucle, CocoNoyau dédoublonne ou envoie directement la description originale.   - Les petits modèles de code (`qwen2.5-coder-1.5b`…) ne sont plus sélectionnés comme traducteurs d'images quand un modèle généraliste existe ; et pour **Qwen Image 2.1** (dont l'encodeur `Qwen3-VL-8B` comprend",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "",
+  "exe_sha256": "7ace1e2ed476b357131ce374ce32b10ddf96cfcb1f8c967beaeb7d29e6288183",
   "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.31-1-x86_64.pkg.tar.zst",
   "linux_tar_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
 }
