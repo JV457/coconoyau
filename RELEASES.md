@@ -3,6 +3,17 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.26 — 18 décembre 2026 : Full HD 1920×1080 + compression simple et double compression rapide
+
+- **Pourquoi :** générer une grande image (comme 1536×1024 ou 1920×1080) sur processeur seul avec un modèle lourd comme Qwen Image 2.1 prenait plus de 4 h 30 (844 s/étape) et produisait un gros fichier PNG.
+- **Nouveau (format Full HD) :** ajout des formats **Full HD 16:9 (`1920×1080`)** et **HD 16:9 (`1280×720`)** dans Réglages → Images.
+- **Nouveau (compression simple et double compression) :** nouveau sélecteur dans Réglages → Images :
+  - **Double compression (recommandé CPU / 1920×1080)** : double réduction de résolution interne (`512×288` pour `1920×1080`, soit 16× moins de pixels), `EasyCache` (`threshold=0.25`), passe unique (`--cfg-scale 1.0`), suppression du sur-tuilage VAE sur petites résolutions (~3× plus rapide au décodage VAE), agrandissement progressif en 2 étapes (Lanczos3 + netteté) vers `1920×1080` exact, puis compression fichier JPEG optimisé (~100–200 Ko).
+  - **Compression simple** : demi-résolution (`960×544` pour `1920×1080`), `EasyCache`, tuiles VAE optimisées (`512×512`, recouvrement `0.125`), agrandissement Lanczos3 + netteté vers `1920×1080`, sortie JPEG haute qualité.
+  - **Aucune** : calcul natif et sortie PNG compressé.
+- **Galerie et serveur web :** prise en charge des images `.jpg`, `.webp` et `.png` dans la galerie et le serveur interne.
+- **Vérification :** 92 tests automatiques passent (dont tests de reconstruction exacte `1920×1080` et compression fichier) + essai réel sur Qwen Image 2.1 (`qwen-image-2.1-step90000-Q4_K_M.gguf`) sur Intel Core i5-1035G1 : passage de `844 s/it` à `21,5 s/it` (~39× plus rapide) et décodage VAE en `44,6 s`.
+
 ## 2.9.23 — 9 décembre 2026 : mise à jour en un clic sous Linux + fichier « embedding » mal classé
 
 - **Le bug sur les embeddings, trouvé en vrai :** en essayant de générer une image avec un dépôt comportant un dossier `embeddings/` (une embedding négative, par exemple), CocoNoyau proposait ce petit fichier comme s'il s'agissait d'un modèle complet à lancer. stable-diffusion.cpp refusait aussitôt avec `cannot identify model family`, un message technique sans rapport évident avec la vraie cause pour qui ne lit pas le code. **La cause :** la liste des dossiers « pièces détachées » (déjà utilisée pour les LoRA, les VAE, les encodeurs de texte…) ne connaissait pas `embeddings/`. **Le correctif :** ce dossier (et tout fichier contenant « embedding » dans son nom) est désormais reconnu comme une pièce, pas un modèle — CocoNoyau le masque de la liste des modèles lançables, avec le même message clair déjà utilisé pour les LoRA/VAE si jamais on essaie quand même.

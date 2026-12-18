@@ -7,6 +7,7 @@ mod dialog;
 mod compat;
 mod hardware;
 mod hf;
+mod image_post;
 mod jobs;
 mod memory_compressor;
 mod music;
@@ -17,6 +18,8 @@ mod update;
 mod versions;
 mod guard;
 mod prompt;
+mod project;
+mod voice;
 mod web;
 mod weights;
 mod import;
@@ -95,8 +98,10 @@ struct Params {
     prompt: String,
     size: u32,
     steps: u32,
-    /// "square" (défaut), "portrait" ou "landscape".
+    /// "square" (défaut), "portrait", "landscape", "hd1080" ou "hd720".
     ratio: String,
+    /// Compression d'image : "none", "single" ou "double".
+    compression: String,
     /// Graine de l'image : absente = au hasard.
     seed: Option<i64>,
     /// Créativité du texte (0 à 2) : absente = réglage du moteur.
@@ -122,9 +127,11 @@ struct Params {
     hf_token: String,
     /// Durée demandée pour la musique, en secondes.
     duration: u32,
+    /// Langue de la voix et de la dictée (« fr », « en »…).
+    lang: String,
 }
 
-fn kind_of(k: &str) -> Kind { if k.starts_with("image") { Kind::Image } else { Kind::Text } }
+fn kind_of(k: &str) -> Kind { if k.starts_with("image") || k.starts_with("video") { Kind::Image } else { Kind::Text } }
 
 impl App {
     /// Plafond de RAM choisi, en octets (0 = aucun).
@@ -176,6 +183,7 @@ impl App {
             "audio_exe": !self.config.read().unwrap().audio_exe.trim().is_empty() && std::path::Path::new(&self.config.read().unwrap().audio_exe).is_file(),
             // audio.cpp (moteur de la Musique) n'a pas de version Linux : l'onglet se masque côté UI.
             "music_available": !cfg!(target_os = "linux"),
+            "dictation": voice::whisper().is_some(),
         })
     }
 
@@ -214,6 +222,7 @@ impl App {
         let full = pid.filter(|_| running).and_then(hardware::process_memory_full);
         let (ram, reserved) = (full.map(|f| f.0), full.map(|f| f.1));
         if let Some(ram) = ram { t.peak_ram = t.peak_ram.max(ram); }
+        let mut running_ui = running;
         let phase: String;
         match t.mode {
             Mode::Chat => {
@@ -230,13 +239,54 @@ impl App {
                 }
             }
             Mode::Image => {
-                let done = !running && t.output.as_ref().is_some_and(|p| p.metadata().is_ok_and(|m| m.len() > 0));
-                if done {
-                    phase = "Image terminée, mémoire libérée".into();
-                    percent = Some(100.0);
-                    image = file.as_ref().map(|n| format!("/output/{n}"));
-                } else if !running {
-                    phase = "La génération a échoué : ouvre le journal.".into();
+                if !running {
+                    if let Some(post) = t.post.clone() {
+                        let mut st = post.state.lock().unwrap();
+                        match st.clone() {
+                            runner::PostState::Pending => {
+                                if post.raw.metadata().is_ok_and(|m| m.len() > 0) {
+                                    *st = runner::PostState::Working;
+                                    drop(st);
+                                    let p_clone = post.clone();
+                                    std::thread::spawn(move || {
+                                        let res = image_post::finalize_image(
+                                            &p_clone.raw, &p_clone.final_path,
+                                            p_clone.target_w, p_clone.target_h, p_clone.mode,
+                                        );
+                                        let mut s = p_clone.state.lock().unwrap();
+                                        *s = match res {
+                                            Ok(()) => runner::PostState::Done,
+                                            Err(e) => runner::PostState::Failed(e),
+                                        };
+                                    });
+                                    running_ui = true;
+                                    percent = Some(97.0);
+                                    phase = format!("Reconstruction {}×{} et {}…", post.target_w, post.target_h, post.mode.label());
+                                } else {
+                                    phase = "La génération a échoué : ouvre le journal.".into();
+                                }
+                            }
+                            runner::PostState::Working => {
+                                running_ui = true;
+                                percent = Some(97.0);
+                                phase = format!("Reconstruction {}×{} et {}…", post.target_w, post.target_h, post.mode.label());
+                            }
+                            runner::PostState::Done => {
+                                phase = format!("Image {}×{} terminée ({}), mémoire libérée", post.target_w, post.target_h, post.mode.label());
+                                percent = Some(100.0);
+                                image = file.as_ref().map(|n| format!("/output/{n}"));
+                            }
+                            runner::PostState::Failed(err) => {
+                                phase = format!("Erreur de post-traitement : {err}");
+                            }
+                        }
+                    } else if t.output.as_ref().is_some_and(|p| p.metadata().is_ok_and(|m| m.len() > 0)) {
+                        phase = if file.as_deref().is_some_and(|n| n.ends_with(".webm")) { "Vidéo terminée, mémoire libérée" } else { "Image terminée, mémoire libérée" }.into();
+                        percent = Some(100.0);
+                        image = file.as_ref().map(|n| format!("/output/{n}"));
+                    } else {
+                        phase = "La génération a échoué : ouvre le journal.".into();
+                    }
                 } else if let Some((step, per_step)) = runner::parse_progress(&runner::Runner::log_tail(8000), t.steps) {
                     measured = true;
                     percent = Some((95.0 * step as f64 / t.steps.max(1) as f64).min(95.0));
@@ -269,7 +319,7 @@ impl App {
         }
         json!({
             "mode": match t.mode { Mode::Chat => "chat", Mode::Image => "image", Mode::Audio => "audio" },
-            "model": t.model, "running": running, "ready": t.ready && running, "elapsed": elapsed,
+            "model": t.model, "running": running_ui, "ready": t.ready && running, "elapsed": elapsed,
             "remaining": remaining, "measured": measured, "percent": percent, "phase": phase,
             "image": image, "song": song, "options": t.options, "file": file, "ctx": t.ctx,
             "model_bytes": t.model_bytes, "ram": ram, "reserved": reserved, "peak_ram": t.peak_ram,
@@ -338,9 +388,19 @@ impl App {
         }
         let first = root.join(&model.files[0]);
         let mmproj = model.mmproj.as_ref().map(|m| root.join(m));
-        // La vision ajoute le poids du fichier mmproj à la mémoire nécessaire.
-        let projector_bytes = mmproj.as_ref().and_then(|m| std::fs::metadata(m).ok()).map_or(0, |m| m.len());
         let kind = kind_of(&p.kind);
+        // Un Qwen Image en .gguf ne contient que le transformeur : il faut aussi l'encodeur de
+        // texte et le VAE. S'ils manquent, on les télécharge (vérifiés par SHA256) au lieu de
+        // laisser le moteur échouer avec « tensor … not in model metadata ».
+        let qwen_parts = if kind == Kind::Image && !p.kind.starts_with("video") && runner::is_qwen_image_gguf(&model.name) {
+            match runner::qwen_parts(&root) {
+                (Some(llm), Some(vae)) => Some((llm, vae)),
+                _ => return self.fetch_qwen_parts(&root),
+            }
+        } else { None };
+        // La vision ajoute le poids du fichier mmproj (et l'encodeur de texte de Qwen Image) à la mémoire nécessaire.
+        let projector_bytes = mmproj.as_ref().and_then(|m| std::fs::metadata(m).ok()).map_or(0, |m| m.len())
+            + qwen_parts.as_ref().map_or(0, |(llm, _)| std::fs::metadata(llm).map_or(0, |m| m.len()));
         let tags = runner::clean_tags(&p.prompt);
         if kind == Kind::Image && tags.is_empty() { return Err("Ajoute au moins un tag pour décrire l'image.".into()); }
         if kind == Kind::Text && !model.name.to_lowercase().ends_with(".gguf") { return Err("llama.cpp ne lance que les fichiers .gguf.".into()); }
@@ -377,18 +437,40 @@ impl App {
                 *self.chat.history.lock().unwrap() = Default::default();
                 r.set_model_bytes(model.size + projector_bytes);
             }
-            Kind::Image => {
-                let (width, height) = runner::dimensions(p.size, &p.ratio);
+            Kind::Image if p.kind.starts_with("video") => {
+                // Petites dimensions (multiples de 32) : la vidéo se calcule sur le processeur.
+                let dims = match p.ratio.as_str() { "portrait" => (256, 448), "landscape" => (448, 256), _ => (384, 384) };
                 let steps = p.steps.clamp(1, 80);
-                let (lo, hi) = compat::image_time(&machine, &model.name, verdict.mode == "GPU", steps);
-                // Le temps de calcul dépend du nombre de pixels.
-                let base = if compat::image_family(&model.name) == compat::Family::Sd15 { 512.0 } else { 1024.0 };
-                let scale = (width as f64 * height as f64) / (base * base);
-                let estimate = load + (lo + hi) / 2.0 * scale;
                 let folder = p.output_dir.trim().trim_matches('"');
                 let folder = PathBuf::from(if folder.is_empty() { runner::OUTPUTS } else { folder });
                 let negative = runner::clean_tags(&p.negative);
-                let request = runner::ImageRequest { prompt: &tags, negative: &negative, folder: &folder, width, height, steps, seed: p.seed };
+                let estimate = load + steps as f64 * 60.0;
+                let output = r.video(exe, &model.name, &first, &root, &tags, &negative, &folder, dims, steps, p.seed, cores, estimate)?;
+                r.set_model_bytes(model.size);
+                drop(r);
+                let file = output.file_name().map(|n| n.to_string_lossy().into_owned());
+                self.remember_image(output);
+                return Ok(json!({ "ok": true, "file": file, "prompt": tags, "negative": negative }));
+            }
+            Kind::Image => {
+                let (width, height) = runner::dimensions(p.size, &p.ratio);
+                let compression = image_post::Compression::parse(&p.compression);
+                let (gen_w, gen_h) = image_post::generation_dimensions(width, height, compression);
+                let steps = p.steps.clamp(1, 80);
+                let (lo, hi) = compat::image_time(&machine, &model.name, verdict.mode == "GPU", steps);
+                // Le temps de calcul dépend du nombre de pixels réellement calculés et de la compression.
+                let base = if compat::image_family(&model.name) == compat::Family::Sd15 { 512.0 } else { 1024.0 };
+                let scale = (gen_w as f64 * gen_h as f64) / (base * base);
+                let speed_factor = match compression {
+                    image_post::Compression::None => 1.0,
+                    image_post::Compression::Single => 0.7,
+                    image_post::Compression::Double => 0.35,
+                };
+                let estimate = load + (lo + hi) / 2.0 * scale * speed_factor;
+                let folder = p.output_dir.trim().trim_matches('"');
+                let folder = PathBuf::from(if folder.is_empty() { runner::OUTPUTS } else { folder });
+                let negative = runner::clean_tags(&p.negative);
+                let request = runner::ImageRequest { prompt: &tags, negative: &negative, folder: &folder, width, height, steps, seed: p.seed, qwen_parts, compression };
                 let output = r.image(exe, &model.name, &first, request, cores, ram, estimate)?;
                 r.set_model_bytes(model.size);
                 drop(r);
@@ -401,6 +483,44 @@ impl App {
             Kind::Audio => return Err("La musique se lance depuis l'onglet Musique.".into()),
         }
         Ok(json!({ "ok": true }))
+    }
+
+    /// Télécharge l'encodeur de texte et le VAE qui manquent à un modèle Qwen Image.
+    /// Les fichiers arrivent l'un après l'autre, chacun vérifié par SHA256 avant d'être gardé.
+    fn fetch_qwen_parts(&self, root: &std::path::Path) -> Result<Value, String> {
+        if self.downloads.job.lock().unwrap().active {
+            return Err("Ce modèle Qwen Image a besoin d'un encodeur de texte et d'un VAE : un téléchargement est déjà en cours, relance l'image quand il est terminé.".into());
+        }
+        let present = |i: usize| {
+            let (repo, file, size, _) = runner::QWEN_PARTS[i];
+            storage::local_path(root, repo, file).is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == size))
+        };
+        let missing: Vec<usize> = (0..runner::QWEN_PARTS.len()).filter(|&i| !present(i)).collect();
+        let (downloads, hf, root) = (self.downloads.clone(), self.hf.clone(), root.to_path_buf());
+        let start = move |i: usize| -> Result<(), String> {
+            let (repo, file, size, sha) = runner::QWEN_PARTS[i];
+            let dest = storage::local_path(&root, repo, file).ok_or("Nom de fichier refusé.")?;
+            downloads.expected.lock().unwrap().insert(dest, sha.to_string());
+            let what = if i == 0 { "VAE" } else { "encodeur de texte" };
+            downloads.start(hf.clone(), root.clone(), repo.to_string(), format!("Qwen Image : {what} ({repo})"), vec![(file.to_string(), size)], false, None)
+        };
+        let first = *missing.first().ok_or("Les pièces de Qwen Image sont déjà là : relance l'image.")?;
+        start(first)?;
+        let gb = missing.iter().map(|&i| runner::QWEN_PARTS[i].2).sum::<u64>() as f64 / 1e9;
+        let rest: Vec<usize> = missing[1..].to_vec();
+        let downloads = self.downloads.clone();
+        std::thread::spawn(move || {
+            for i in rest {
+                // On attend la fin du fichier précédent ; une pause ou une erreur arrête la suite.
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let job = downloads.job.lock().unwrap();
+                    if !job.active { if job.message != "Terminé ✔" { return; } break; }
+                }
+                if start(i).is_err() { return; }
+            }
+        });
+        Err(format!("Ce modèle Qwen Image ne contient que le transformeur : il faut aussi son encodeur de texte et son VAE. Je les télécharge ({gb:.1} Go, vérifiés par SHA256). Relance l'image quand le téléchargement est terminé."))
     }
 
     /// Dossier où sont rangés les moteurs téléchargés (à côté de l'application).
@@ -467,6 +587,49 @@ impl App {
         }
     }
 
+    /// Au démarrage : cherche une version plus récente de llama.cpp (texte) et de stable-diffusion.cpp
+    /// (images) et les installe en tâche de fond, sans toucher au moteur actuel tant que le nouveau
+    /// n'est pas téléchargé et vérifié. Les nouveaux modèles demandent souvent un moteur récent.
+    fn update_engines_in_background(&self) {
+        if self.engines.lock().unwrap().active || self.runner.lock().unwrap().running() { return; }
+        let (llama, sd) = {
+            let c = self.config.read().unwrap();
+            (PathBuf::from(&c.llama_exe), PathBuf::from(&c.sd_exe))
+        };
+        let (hf, state, config) = (self.hf.clone(), self.engines.clone(), self.config.clone());
+        let _ = std::thread::Builder::new().name("maj-moteurs".into()).spawn(move || {
+            let dir = Self::engines_dir();
+            let mut done = Vec::new();
+            let mut errors = Vec::new();
+            if llama.is_file() {
+                match engines::update_llama(&hf, &dir, Some(&llama), &state) {
+                    Ok(Some(exe)) => { config.write().unwrap().llama_exe = exe.display().to_string(); done.push("llama.cpp"); }
+                    Ok(None) => {}
+                    Err(e) => errors.push(format!("llama.cpp : {e}")),
+                }
+            }
+            if sd.is_file() {
+                match engines::update_sd(&hf, &dir, Some(&sd), &state) {
+                    Ok(Some(exe)) => { config.write().unwrap().sd_exe = exe.display().to_string(); done.push("stable-diffusion.cpp"); }
+                    Ok(None) => {}
+                    Err(e) => errors.push(format!("stable-diffusion.cpp : {e}")),
+                }
+            }
+            if !done.is_empty() {
+                let c = config.read().unwrap();
+                let _ = std::fs::write(CONFIG_FILE, serde_json::to_vec_pretty(&*c).unwrap_or_default());
+            }
+            // Rien à signaler si tout est déjà à jour ; sinon on le dit (l'ancienne version est conservée en cas d'échec).
+            if !done.is_empty() || !errors.is_empty() {
+                let message = if errors.is_empty() { format!("Moteurs mis à jour : {}.", done.join(", ")) }
+                    else { format!("Mise à jour impossible (anciennes versions conservées) : {}", errors.join(" ; ")) };
+                *state.lock().unwrap() = engines::EngineJob { finished: errors.is_empty(), error: (!errors.is_empty()).then(|| message.clone()), message, ..Default::default() };
+            } else {
+                *state.lock().unwrap() = engines::EngineJob::default();
+            }
+        });
+    }
+
     /// Retient les chemins trouvés (sans toucher à un chemin déjà valide).
     fn apply_engines(&self, found: engines::Found) {
         let mut c = self.config.write().unwrap();
@@ -517,13 +680,13 @@ impl App {
 
     /// Chemin d'une image créée par l'application (jamais un chemin fourni par le navigateur).
     fn image_path(&self, name: &str) -> Option<PathBuf> {
-        if !runner::valid_image_name(name) { return None; }
+        if !runner::valid_output_name(name) { return None; }
         self.images.lock().unwrap().iter().rev().find(|p| p.file_name().is_some_and(|n| n == name)).cloned()
     }
 
     fn gallery(&self) -> Value {
         let names: Vec<String> = self.images.lock().unwrap().iter().rev()
-            .filter(|p| p.is_file()).take(12)
+            .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e, "png" | "jpg" | "webp"))).take(12)
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
         json!({ "images": names })
     }
@@ -723,6 +886,23 @@ impl App {
                 Ok(json!({ "ok": true }))
             }
             "open_folder" => self.open_folder(&p),
+            // Mode projet : écrire / lire dans un dossier choisi (voir project.rs : jamais en dehors de ce dossier).
+            // Voix : lecture à voix haute et dictée (voir voice.rs).
+            "voice_speak" => { voice::speak(&p.prompt, &p.lang)?; Ok(json!({ "ok": true })) }
+            "voice_stop" => { voice::stop_speaking(); Ok(json!({ "ok": true })) }
+            "voice_state" => Ok(json!({ "speaking": voice::is_speaking() })),
+            "voice_record_start" => { voice::record_start()?; Ok(json!({ "ok": true })) }
+            "voice_record_stop" => Ok(json!({ "text": voice::record_stop(&p.lang)? })),
+            "project_write" => Ok(json!(project::write_file(&p.folder, &p.name, &p.prompt, p.force)?)),
+            "project_tree" => Ok(json!({ "files": project::tree(&p.folder)? })),
+            "project_read" => Ok(json!({ "text": project::read_file(&p.folder, &p.name)? })),
+            "project_open" => {
+                let dir = std::path::absolute(PathBuf::from(p.folder.trim())).map_err(|e| e.to_string())?;
+                if !dir.is_dir() { return Err("Ce dossier n'existe pas.".into()); }
+                let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                std::process::Command::new(program).arg(dir).spawn().map_err(|e| e.to_string())?;
+                Ok(json!({ "ok": true }))
+            }
             // Charge un .safetensors (ou tous ceux d'un dossier) du PC dans « Mes modèles ».
             "import_local" => {
                 let path = p.folder.trim().trim_matches('"');
@@ -863,6 +1043,7 @@ fn new_app() -> Arc<App> {
         music: Default::default(),
     });
     app.adopt_engines();
+    app.update_engines_in_background();
     start_guard(&app);
     app
 }

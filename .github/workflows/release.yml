@@ -1,0 +1,93 @@
+name: Release Windows et Arch Linux
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Vérifier les versions et les fichiers Linux
+        id: ver
+        run: |
+          VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          VERI=$(grep -m1 '^version' installeur/Cargo.toml | cut -d'"' -f2)
+          [ "$VER" = "$VERI" ] || { echo "Versions différentes : appli=$VER vs installeur=$VERI"; exit 1; }
+          [ -f "dist/coconoyau-${VER}-1-x86_64.pkg.tar.zst" ] || { echo "Paquet Arch manquant : dist/coconoyau-${VER}-1-x86_64.pkg.tar.zst"; exit 1; }
+          [ -f "dist/CocoNoyau-Linux-x86_64.tar.gz" ] || { echo "Archive Linux manquante : dist/CocoNoyau-Linux-x86_64.tar.gz"; exit 1; }
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Outils de compilation Windows (mingw-w64)
+        run: |
+          sudo apt-get update && sudo apt-get install -y mingw-w64
+          rustup toolchain install stable --profile minimal -c rust-src
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Compiler coconoyau.exe (Windows x86_64)
+        run: |
+          RUSTC_BOOTSTRAP=1 cargo build --release --target x86_64-pc-windows-gnu -Zbuild-std=std,panic_unwind
+          ls -lh target/x86_64-pc-windows-gnu/release/coconoyau.exe
+
+      - name: Compiler CocoNoyau-Installer.exe (Windows x86_64)
+        run: |
+          cp target/x86_64-pc-windows-gnu/release/coconoyau.exe installeur/assets/coconoyau.exe
+          LOADER=$(find ~/.cargo/registry/src -path '*webview2-com-sys-*/x64/WebView2Loader.dll' | head -1)
+          [ -n "$LOADER" ] || { echo "WebView2Loader.dll introuvable"; exit 1; }
+          cp "$LOADER" installeur/assets/WebView2Loader.dll
+          cd installeur
+          RUSTC_BOOTSTRAP=1 cargo build --release --target x86_64-pc-windows-gnu -Zbuild-std=std,panic_abort
+          ls -lh target/x86_64-pc-windows-gnu/release/coco-installeur.exe
+
+      - name: Publier dist, update.json et la Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          awk -v v="## $VER " 'index($0,v)==1{f=1;next} /^## /{f=0} f' RELEASES.md > notes.md
+          [ -s notes.md ] || echo "Version $VER. Voir RELEASES.md." > notes.md
+
+          cp installeur/target/x86_64-pc-windows-gnu/release/coco-installeur.exe dist/CocoNoyau-Installer.exe
+          SHA=$(sha256sum target/x86_64-pc-windows-gnu/release/coconoyau.exe | cut -d' ' -f1)
+
+          python3 - "$VER" "$SHA" <<'PY'
+          import json, sys
+          ver, sha = sys.argv[1], sys.argv[2]
+          with open('update.json', encoding='utf-8') as f:
+              j = json.load(f)
+          j['version'] = ver
+          j['exe_sha256'] = sha
+          j['url'] = 'https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe'
+          j['linux_pkg_url'] = f'https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-{ver}-1-x86_64.pkg.tar.zst'
+          j['linux_tar_url'] = 'https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz'
+          j['notes'] = open('notes.md', encoding='utf-8').read().strip().replace('\n', ' ')[:600]
+          with open('update.json', 'w', encoding='utf-8') as f:
+              json.dump(j, f, ensure_ascii=False, indent=2)
+              f.write('\n')
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/CocoNoyau-Installer.exe update.json
+          git commit -m "Version $VER : installateur Windows (.exe) et update.json"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+          PKG="dist/coconoyau-${VER}-1-x86_64.pkg.tar.zst"
+          TAR="dist/CocoNoyau-Linux-x86_64.tar.gz"
+          EXE="dist/CocoNoyau-Installer.exe"
+          APP="target/x86_64-pc-windows-gnu/release/coconoyau.exe"
+
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" "$EXE" "$APP" "$PKG" "$TAR" --clobber
+            gh release edit "v$VER" --title "CocoNoyau $VER" --notes-file notes.md
+          else
+            gh release create "v$VER" "$EXE" "$APP" "$PKG" "$TAR" \
+              --title "CocoNoyau $VER" \
+              --notes-file notes.md
+          fi

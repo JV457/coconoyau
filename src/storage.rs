@@ -5,6 +5,7 @@ use crate::hf::{split_part, Hf};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,23 @@ pub struct Downloader {
     cancel: AtomicBool,
     /// Dernier débit mesuré (octets/s), utilisé pour annoncer la durée avant de télécharger.
     pub last_speed: Mutex<Option<f64>>,
+    /// Empreintes SHA256 attendues (fichier de destination -> empreinte publiée). Un fichier
+    /// listé ici est relu et vérifié avant d'être gardé : s'il est corrompu, il est supprimé.
+    pub expected: Mutex<HashMap<PathBuf, String>>,
+}
+
+/// Empreinte SHA256 d'un fichier, lue par petits blocs (peu de RAM).
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl Downloader {
@@ -148,6 +166,14 @@ impl Downloader {
                 file.flush().map_err(io)?;
             }
             if have != *size { return Err("Connexion coupée avant la fin. Relance pour reprendre.".into()); }
+            let expected = self.expected.lock().unwrap().get(dest).cloned();
+            if let Some(expected) = expected {
+                self.job.lock().unwrap().message = format!("Vérification de {name}…");
+                if sha256_file(&part).map_err(io)? != expected.to_lowercase() {
+                    let _ = fs::remove_file(&part); // un fichier corrompu ne doit jamais être gardé
+                    return Err(format!("{name} est arrivé corrompu (empreinte SHA256 différente) : il a été supprimé. Relance pour le retélécharger."));
+                }
+            }
             fs::rename(&part, dest).map_err(io)?;
             finished += size;
             self.job.lock().unwrap().done = finished;

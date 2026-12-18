@@ -244,6 +244,7 @@ impl Hf {
             k if k.starts_with("vision") => "vision",
             k if k.starts_with("code") => "code",
             k if k.starts_with("image-") && flavor.is_some() => "image-all",
+            k if k.starts_with("video-") && flavor.is_some() => "video-all",
             "abliterated" | "uncensored" => "text",
             k => k,
         };
@@ -251,6 +252,8 @@ impl Hf {
             "image-diffusers" => "&pipeline_tag=text-to-image&filter=diffusers",
             "image-gguf" => "&pipeline_tag=text-to-image&filter=gguf",
             "image-all" => "&pipeline_tag=text-to-image",
+            "video-gguf" => "&pipeline_tag=text-to-video&filter=gguf",
+            "video-all" => "&pipeline_tag=text-to-video",
             // Modèles qui lisent les images (vision) : GGUF « image-text-to-text ».
             "vision" => "&pipeline_tag=image-text-to-text&filter=gguf",
             _ => "&filter=gguf",
@@ -264,7 +267,7 @@ impl Hf {
         }
         // Un encodeur de texte ou un LoRA seul ne crée pas d'image : on ne les propose pas dans les listes d'images « abliterated / uncensored ».
         // On garde ceux qui contiennent un fichier chargeable (GGUF ou safetensors) : un dépôt « diffusers » seul (dossiers unet/vae…) ne se lance pas.
-        if base.starts_with("image") && flavor.is_some() {
+        if (base.starts_with("image") || base.starts_with("video")) && flavor.is_some() {
             models.retain(|m| !is_image_addon(m) && m.tags.iter().any(|t| matches!(t.to_lowercase().as_str(), "gguf" | "safetensors")));
         }
         // La liste « code » ne garde que les modèles dont le nom ou les étiquettes parlent de code.
@@ -272,7 +275,7 @@ impl Hf {
         // La liste « texte » ne contient pas d'images.
         if base == "text" && flavor.is_some() { models.retain(|m| m.pipeline_tag.as_deref() != Some("text-to-image")); }
         // Recherche de texte : on retire les modèles que le chat ne peut pas lancer.
-        if !kind.starts_with("image") { models.retain(|m| chat_capable(m.pipeline_tag.as_deref())); }
+        if !kind.starts_with("image") && !kind.starts_with("video") { models.retain(|m| chat_capable(m.pipeline_tag.as_deref())); }
         models.truncate(30);
         Ok(models)
     }

@@ -65,8 +65,12 @@ impl App {
             return data.map_or_else(not_found, |d| file(d, "audio/mpeg", req.range));
         }
         // Images créées : seuls les noms générés par l'application sont donnés.
-        if let Some(name) = req.path.strip_prefix("/output/").filter(|n| get && runner::valid_image_name(n)) {
-            return self.image_path(name).and_then(|p| std::fs::read(p).ok()).map_or_else(not_found, |d| file(d, "image/png", None));
+        if let Some(name) = req.path.strip_prefix("/output/").filter(|n| get && runner::valid_output_name(n)) {
+            let (mime, range) = if name.ends_with(".webm") { ("video/webm", req.range) }
+                else if name.ends_with(".jpg") { ("image/jpeg", None) }
+                else if name.ends_with(".webp") { ("image/webp", None) }
+                else { ("image/png", None) };
+            return self.image_path(name).and_then(|p| std::fs::read(p).ok()).map_or_else(not_found, |d| file(d, mime, range));
         }
         // Musiques créées : même principe, pour pouvoir les écouter et les télécharger.
         if let Some(name) = req.path.strip_prefix("/song/").filter(|n| get && runner::valid_audio_name(n)) {

@@ -63,7 +63,7 @@ body.calm *{animation:none!important;transition:none!important}
 .msg code{background:#0d0d0d;border-radius:6px;padding:1px 5px;font:13px Consolas,ui-monospace,monospace}
 .codeblock{background:#0d0d0d;border-radius:var(--r2);margin:8px 0;white-space:normal}
 .codeblock>div{display:flex;justify-content:space-between;align-items:center;padding:5px 6px 0 14px;color:var(--mut);font-size:12px}
-.codeblock button{background:none;border-color:transparent;padding:3px 10px;font-size:12px}.codeblock pre{margin:0}
+.codeblock button{background:none;border-color:transparent;padding:3px 10px;font-size:12px}.codeblock pre{margin:0}.codeblock .tools{display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.savebtn{font-size:12px;padding:3px 10px}.savebtn.saved{color:#3fb950}.savename{font-size:12px;padding:3px 8px;min-width:140px}
 .msg details{color:var(--mut);margin-bottom:6px;white-space:pre-wrap}.msg summary{cursor:pointer}
 .thumb{height:34px;width:auto;border-radius:10px;vertical-align:middle}.pic{max-height:160px;max-width:220px;border-radius:16px;margin:2px 6px 4px 0;cursor:zoom-in;display:block}
 .chip{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:var(--r3);padding:1px 9px;font-size:12.5px;margin:2px 4px 2px 0}
@@ -149,7 +149,7 @@ body.calm *{animation:none!important;transition:none!important}
  <form class="search" id="form">
   <input id="q" placeholder="Nom (qwen, llama, sdxl), auteur/modèle, ou lien Hugging Face">
   <div class="row" style="margin-top:10px">
-   <select id="kind"><option value="text">Texte (GGUF)</option><option value="abliterated">Texte « abliterated »</option><option value="uncensored">Texte « uncensored »</option><option value="code">💻 Code (GGUF)</option><option value="code-abliterated">💻 Code « abliterated »</option><option value="code-uncensored">💻 Code « uncensored »</option><option value="vision">👁 Texte + vision</option><option value="vision-abliterated">👁 Vision « abliterated »</option><option value="vision-uncensored">👁 Vision « uncensored »</option><option value="image-abliterated">Images « abliterated »</option><option value="image-uncensored">Images « uncensored »</option><option value="image-all">Images (text-to-image)</option><option value="image-diffusers">Images (diffusers)</option><option value="image-gguf">Images (GGUF)</option></select>
+   <select id="kind"><option value="text">Texte (GGUF)</option><option value="abliterated">Texte « abliterated »</option><option value="uncensored">Texte « uncensored »</option><option value="code">💻 Code (GGUF)</option><option value="code-abliterated">💻 Code « abliterated »</option><option value="code-uncensored">💻 Code « uncensored »</option><option value="vision">👁 Texte + vision</option><option value="vision-abliterated">👁 Vision « abliterated »</option><option value="vision-uncensored">👁 Vision « uncensored »</option><option value="image-abliterated">Images « abliterated »</option><option value="image-uncensored">Images « uncensored »</option><option value="image-all">Images (text-to-image)</option><option value="image-diffusers">Images (diffusers)</option><option value="image-gguf">Images (GGUF)</option><option value="video-all">🎬 Vidéo (text-to-video)</option><option value="video-gguf">🎬 Vidéo (GGUF)</option><option value="video-uncensored">🎬 Vidéo « uncensored »</option><option value="video-abliterated">🎬 Vidéo « abliterated »</option></select>
    <select id="sort"><option value="downloads">Tri : téléchargements</option><option value="likes">Tri : likes</option><option value="date">Tri : date de création</option></select>
    <button class="go">Chercher</button>
   </div>
@@ -210,6 +210,7 @@ body.calm *{animation:none!important;transition:none!important}
   <div class="mut">Comment l'IA répond dans le chat.</div>
   <label>Créativité des réponses<select id="s-temp"><option value="auto">Automatique (réglage du moteur)</option><option value="0.2">Précise (0,2) : code, faits</option><option value="0.7">Équilibrée (0,7)</option><option value="1">Créative (1,0) : histoires</option><option value="1.4">Très créative (1,4) : peut dérailler</option></select></label>
   <label>Instruction permanente (envoyée au début de chaque conversation)<textarea id="s-sys" rows="3" placeholder="Ex. : Réponds toujours en français, de façon courte et simple."></textarea></label>
+  <div id="pj" style="margin:10px 0;padding:10px;border:1px solid var(--line,#2a2a2a);border-radius:12px"></div>
   <label>Longueur du contexte (mémoire de la conversation)</label><select id="ctx"><option value="2048">2048 tokens (léger)</option><option value="4096">4096 tokens</option><option value="8192">8192 tokens</option><option value="16384">16384 tokens</option></select>
   <label>Longueur maximale des réponses</label><select id="maxt"><option value="256">Courte (256)</option><option value="512" selected>Moyenne (512)</option><option value="1024">Longue (1024)</option><option value="4096">Très longue (4096)</option></select>
  </div>
@@ -217,8 +218,10 @@ body.calm *{animation:none!important;transition:none!important}
  <div class="card sub hide" id="sub-img">
   <b>Images</b>
   <div class="mut">Avec un modèle d'image choisi en bas, il suffit d'écrire dans le chat pour créer une image.</div>
-  <label>Format<select id="i-ratio"><option value="square">Carré</option><option value="portrait">Portrait (plus haut : personnage en pied avec la tête)</option><option value="landscape">Paysage (plus large)</option></select></label>
-  <label>Taille (le petit côté)<select id="i-size"><option value="384">384 px (très léger)</option><option value="512">512 px</option><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
+  <label>Format<select id="i-ratio"><option value="hd1080">Full HD 16:9 (1920×1080)</option><option value="hd720">HD 16:9 (1280×720)</option><option value="square">Carré</option><option value="portrait">Portrait (plus haut : personnage en pied avec la tête)</option><option value="landscape">Paysage (plus large)</option></select></label>
+  <label id="i-sizelab">Taille (le petit côté)<select id="i-size"><option value="384">384 px (très léger)</option><option value="512">512 px</option><option value="768">768 px</option><option value="1024">1024 px</option></select></label>
+  <label>Compression et vitesse<select id="i-comp"><option value="double">Double compression (ultra-rapide ×25–40 + JPEG léger — conseillé CPU / 1920×1080)</option><option value="single">Compression simple (rapide ×4–10 + JPEG haute qualité)</option><option value="none">Aucune (résolution native, PNG non compressé — très lent sur CPU)</option></select></label>
+  <div class="mut" id="i-comphint"></div>
   <label>Étapes (plus = plus beau mais plus lent)<input id="i-steps" type="number" min="1" max="80"></label>
   <label>Graine (vide = au hasard ; un nombre = même image si même description)<input id="i-seed" type="number" placeholder="au hasard"></label>
   <label>Tags négatifs (ce qu'on ne veut pas voir)<input id="i-neg"></label>
@@ -276,7 +279,7 @@ body.calm *{animation:none!important;transition:none!important}
    <div id="slash" class="hide"></div>
    <div id="attach"></div>
    <textarea id="say" rows="1" placeholder="Envoie un message"></textarea>
-   <div class="tools"><button class="square" id="plus" title="Ajouter un fichier ou une commande">+</button><button class="square" id="pastebtn" title="Coller une image du presse-papiers">📋</button><span class="grow"></span><button id="modelbtn">Choisir un modèle ▾</button><button class="square go" id="send" title="Envoyer">↑</button><button class="square hide" id="chatstop" title="Arrêter">■</button></div>
+   <div class="tools"><button class="square" id="plus" title="Ajouter un fichier ou une commande">+</button><button class="square" id="pastebtn" title="Coller une image du presse-papiers">📋</button><button class="square" id="micbtn" title="Dicter au micro (clique pour commencer, reclique pour terminer)">🎤</button><span class="grow"></span><button id="modelbtn">Choisir un modèle ▾</button><button class="square go" id="send" title="Envoyer">↑</button><button class="square hide" id="chatstop" title="Arrêter">■</button></div>
    <div id="modelmenu" class="hide"><input id="modelfilter" placeholder="Chercher un modèle…"><div id="modellist"></div></div>
   </div>
   <input type="file" id="filepick" multiple accept="image/*,text/*,.md,.json,.csv,.js,.ts,.py,.rs,.html,.css,.toml,.yml,.yaml,.log,.c,.cpp,.h,.java,.go,.sh" class="hide">
@@ -346,13 +349,13 @@ $('#getmodel').onclick=()=>tab('search');
 /* ---------- Choix du modèle (comme dans Ollama : dans la zone de saisie) ---------- */
 let locals=[],current=store.get('model',''),kinds=store.get('kinds',{});
 const usable=m=>!m.partial&&!m.name.endsWith('.mcz')&&!/mmproj[^\/]*\.gguf$/i.test(m.name);
-const kindOf=name=>kinds[name]||(/\.(safetensors|ckpt)$|stable.?diffusion|(^|[\/_-])sd[-_]?(xl|1|2|3)|sdxl|flux|dreamshaper|juggernaut|z[-_]?image|qwen[-_]?image/i.test(name)?'image':'text');
+const kindOf=name=>kinds[name]||(/wan[-_ ]?2|ltx[-_ ]?video|hunyuan.?video|mochi|cogvideo|text.?to.?video/i.test(name)?'video':/\.(safetensors|ckpt)$|stable.?diffusion|(^|[\/_-])sd[-_]?(xl|1|2|3)|sdxl|flux|dreamshaper|juggernaut|z[-_]?image|qwen[-_]?image/i.test(name)?'image':'text');
 function remember(name,kind){kinds[name]=kind;store.set('kinds',kinds)}
 function selectModel(name){current=name;store.set('model',name);drawModelButton()}
 const short=n=>n.split(/[\\/]/).pop().replace(/\.(gguf|safetensors|ckpt)$/i,'');
 function drawModelButton(){
- $('#modelbtn').textContent=(current?(kindOf(current)==='image'?'🖼 ':'')+short(current):'Choisir un modèle')+' ▾';
- $('#say').placeholder=current&&kindOf(current)==='image'?'Décris l\'image à créer…':'Envoie un message…';
+ $('#modelbtn').textContent=(current?(kindOf(current)==='image'?'🖼 ':kindOf(current)==='video'?'🎬 ':'')+short(current):'Choisir un modèle')+' ▾';
+ $('#say').placeholder=current&&kindOf(current)==='video'?'Décris la vidéo à créer…':current&&kindOf(current)==='image'?'Décris l\'image à créer…':'Envoie un message…';
  const none=!locals.some(usable);
  $('#getmodel').classList.toggle('hide',!none);
  $('#emptyhint').textContent=none?'Commence par télécharger un modèle.':'Choisis un modèle en bas et écris : il se charge tout seul.'}
@@ -360,7 +363,7 @@ function drawModelList(){
  const f=$('#modelfilter').value.toLowerCase();
  const items=locals.filter(m=>usable(m)&&m.name.toLowerCase().includes(f)).map(m=>{
   const b=el('button',null,m.name===current?'on':'');b.type='button';b.title=m.name;
-  b.append(el('div',(kindOf(m.name)==='image'?'🖼 ':'💬 ')+short(m.name)),el('div',size(m.size),'mut'));
+  b.append(el('div',(kindOf(m.name)==='image'?'🖼 ':kindOf(m.name)==='video'?'🎬 ':'💬 ')+short(m.name)),el('div',size(m.size),'mut'));
   b.onclick=()=>{selectModel(m.name);closeMenus();$('#say').focus()};return b});
  const more=el('button','🔎 Chercher d\'autres modèles…');more.type='button';
  more.onclick=()=>{closeMenus();tab('search');if(f){$('#q').value=f;$('#form').requestSubmit()}};
@@ -409,26 +412,123 @@ function inline(parent,text){
   if(/^`[^`]+`$/.test(part))parent.append(el('code',part.slice(1,-1)));
   else if(/^\*\*[^*]+\*\*$/.test(part))parent.append(el('b',part.slice(2,-2)));
   else if(part)parent.append(part)}}
+function renderProject(){
+ const box=document.getElementById('pj');if(!box)return;box.replaceChildren();
+ const dir=projDir();
+ box.append(el('b','📁 Projet : écrire le code dans un dossier'),el('div','Choisis un dossier : les blocs de code du chat s\'y enregistrent d\'un clic. L\'IA ne peut jamais écrire en dehors de ce dossier.','mut'));
+ box.append(el('div',dir||'Aucun dossier choisi',dir?'':'mut'));
+ const row=el('div');row.className='row';row.style.cssText='flex-wrap:wrap;gap:6px;margin-top:6px';
+ row.append(button(dir?'Changer de dossier':'Choisir un dossier',chooseProject));
+ if(dir){row.append(button('Ouvrir',()=>api('project_open',{folder:dir})),button('Retirer',async()=>{store.set('proj','');renderProject()}))}
+ box.append(row);
+ const opt=(key,def,txt)=>{const l=el('label');l.style.cssText='display:flex;gap:8px;align-items:center;margin-top:6px';const c=el('input');c.type='checkbox';c.checked=store.get(key,def);c.onchange=()=>store.set(key,c.checked);l.append(c,txt);return l};
+ box.append(opt('projmode',true,'Expliquer à l\'IA comment nommer les fichiers (recommandé)'),opt('projauto',false,'Enregistrer automatiquement les fichiers dès que la réponse est terminée'))}
+setTimeout(()=>{renderProject();const pj=document.getElementById('pj');if(pj){const l=el('label');l.style.cssText='display:flex;gap:8px;align-items:center;margin:10px 0';const c=el('input');c.type='checkbox';c.checked=store.get('autospeak',false);c.onchange=()=>store.set('autospeak',c.checked);l.append(c,'🔊 Lire chaque réponse à voix haute automatiquement');pj.after(l)}},0);
+/* ---------- Voix : lire les réponses à voix haute, dicter au micro ---------- */
+const voiceLang=()=>(navigator.language||'fr').slice(0,2);
+let speakTimer=null,speakingBtn=null;
+function resetSpeakBtn(){if(speakingBtn){speakingBtn.textContent='🔊 Lire';speakingBtn=null}clearInterval(speakTimer);speakTimer=null}
+function speakBtn(getText){
+ const b=el('button','🔊 Lire','savebtn');b.type='button';
+ b.onclick=async()=>{
+  if(speakingBtn===b){await api('voice_stop').catch(()=>{});resetSpeakBtn();return}
+  try{await api('voice_speak',{prompt:getText(),lang:voiceLang()});resetSpeakBtn();speakingBtn=b;b.textContent='⏹ Arrêter';
+   speakTimer=setInterval(async()=>{try{if(!(await api('voice_state')).speaking)resetSpeakBtn()}catch{resetSpeakBtn()}},600)}
+  catch(e){b.textContent='⚠ '+e.message}};
+ return b}
+let micOn=false;
+$('#micbtn').onclick=async()=>{
+ const b=$('#micbtn');
+ if(!micOn){
+  try{await api('voice_record_start');micOn=true;b.textContent='⏹';b.classList.add('go');b.title='Clique pour terminer la dictée'}
+  catch(e){await say(e.message)}
+  return}
+ micOn=false;b.disabled=true;b.textContent='…';b.classList.remove('go');
+ try{const r=await api('voice_record_stop',{lang:voiceLang()});
+  if(r.text){const box=$('#say');box.value=(box.value?box.value.trimEnd()+' ':'')+r.text;grow();box.focus()}
+  else await say('Je n\'ai rien entendu. Parle plus près du micro et réessaie.')}
+ catch(e){await say(e.message)}
+ b.disabled=false;b.textContent='🎤';b.title='Dicter au micro (clique pour commencer, reclique pour terminer)'};
+/* ---------- Mode projet : le code du chat est écrit dans un dossier choisi ---------- */
+const LANGEXT={python:'py',py:'py',javascript:'js',js:'js',typescript:'ts',ts:'ts',tsx:'tsx',jsx:'jsx',html:'html',css:'css',json:'json',bash:'sh',sh:'sh',shell:'sh',rust:'rs',rs:'rs',c:'c',cpp:'cpp','c++':'cpp',java:'java',go:'go',php:'php',yaml:'yml',yml:'yml',toml:'toml',md:'md',markdown:'md',sql:'sql',xml:'xml',ruby:'rb',csharp:'cs',kotlin:'kt',swift:'swift',lua:'lua',text:'txt',txt:'txt'};
+const PATHRE=/^[\w.\-\/\\]+\.\w{1,8}$/;
+// Cherche le nom du fichier : « ```python src/main.py », « ```python:main.py », « title=main.py » ou un commentaire « # file: main.py » en première ligne.
+function blockPath(info,code){
+ const toks=info.replace(/\b(?:title|file|filename|path|fichier)\s*=\s*/ig,' ').replace(/:/g,' ').replace(/["'`]/g,'').split(/\s+/).filter(Boolean);
+ const hit=toks.find(t=>PATHRE.test(t)&&!/^[\d.]+$/.test(t));if(hit)return hit;
+ const first=(code.split('\n')[0]||'').trim();
+ const m=first.match(/^(?:#|\/\/|--|\/\*|<!--)\s*(?:(?:file(?:name)?|path|fichier)\s*[:=]?\s*)?([\w.\-\/\\]+\.\w{1,8})\s*(?:\*\/|-->)?$/i);
+ if(m&&(/(?:file|path|fichier)/i.test(first)||/[\/\\]/.test(m[1])))return m[1];
+ return null}
+function codeBlocks(text){
+ const out=[];text.split(/^```/m).forEach((piece,i)=>{
+  if(i%2===0)return;
+  const cut=piece.indexOf('\n'),info=(cut<0?piece:piece.slice(0,cut)).trim(),code=cut<0?'':piece.slice(cut+1).replace(/\n$/,'');
+  out.push({info,code,path:blockPath(info,code),lang:(info.split(/[\s:]/)[0]||'').toLowerCase()})});
+ return out}
+const projDir=()=>store.get('proj','');
+async function chooseProject(){
+ const r=await api('browse',{kind:'folder'});
+ if(r.path){store.set('proj',r.path);renderProject();return r.path}
+ return ''}
+// Écrit un fichier dans le projet. Retourne le résultat ; demande le dossier au premier usage.
+async function saveFile(name,code,force){
+ let dir=projDir();if(!dir)dir=await chooseProject();if(!dir)return null;
+ return api('project_write',{folder:dir,name,prompt:code,force:!!force})}
+function saveButton(path,code,label){
+ const b=el('button',label||('💾 Enregistrer '+path),'savebtn');b.type='button';let confirm=false;
+ b.onclick=async()=>{b.disabled=true;
+  try{const r=await saveFile(path,code,confirm);
+   if(!r){b.textContent=label||('💾 Enregistrer '+path)}
+   else if(r.exists){confirm=true;b.textContent='⚠ « '+r.path+' » existe : Remplacer ?'}
+   else{confirm=false;b.textContent='✔ Enregistré : '+r.path;b.classList.add('saved')}}
+  catch(e){b.textContent='⚠ '+e.message}
+  b.disabled=false};return b}
 function rich(parent,text){
+ const blocks=codeBlocks(text),named=blocks.filter(b=>b.path);let n=0;
  text.split(/^```/m).forEach((piece,i)=>{
   if(i%2===0){const t=piece.replace(/^\n+|\n+$/g,'');if(t){const d=el('div');inline(d,t);parent.append(d)}return}
-  const cut=piece.indexOf('\n'),code=cut<0?'':piece.slice(cut+1).replace(/\n$/,'');
+  const b=blocks[n++],cut=piece.indexOf('\n');
   const box=el('div',null,'codeblock'),head=el('div');
-  const copy=el('button','Copier');copy.type='button';copy.onclick=()=>navigator.clipboard.writeText(code).then(()=>{copy.textContent='Copié ✔'}).catch(()=>{});
-  head.append(el('span',(cut<0?piece:piece.slice(0,cut)).trim()||'code'),copy);box.append(head,el('pre',code));parent.append(box)})}
+  const copy=el('button','Copier');copy.type='button';copy.onclick=()=>navigator.clipboard.writeText(b.code).then(()=>{copy.textContent='Copié ✔'}).catch(()=>{});
+  const tools=el('span',null,'tools');
+  if(b.code.trim()){
+   if(b.path)tools.append(saveButton(b.path,b.code));
+   else{const sb=el('button','💾 Enregistrer sous…');sb.type='button';sb.onclick=()=>{
+    const inp=el('input');inp.value='fichier.'+(LANGEXT[b.lang]||'txt');inp.className='savename';inp.size=22;
+    sb.replaceWith(inp);inp.after(saveButton(inp.value,b.code,'💾 OK'));const ok=inp.nextSibling;
+    ok.onclick=(f=>async()=>{ok.disabled=true;try{const r=await saveFile(inp.value,b.code,false);
+     if(r&&r.exists){if(confirm('« '+r.path+' » existe déjà. Le remplacer ?')){const r2=await saveFile(inp.value,b.code,true);ok.textContent='✔ '+r2.path;ok.classList.add('saved')}}
+     else if(r){ok.textContent='✔ '+r.path;ok.classList.add('saved')}}catch(e){ok.textContent='⚠ '+e.message}ok.disabled=false})();inp.focus();inp.select()};tools.append(sb)}}
+  tools.append(copy);
+  head.append(el('span',(cut<0?piece:piece.slice(0,cut)).trim()||'code'),tools);box.append(head,el('pre',b.code));parent.append(box)});
+ if(named.length>1){const all=el('button','💾 Tout enregistrer ('+named.length+' fichiers)','savebtn');all.type='button';
+  all.onclick=async()=>{all.disabled=true;let ok=0,ex=[];try{for(const b of named){const r=await saveFile(b.path,b.code,false);if(!r)break;r.exists?ex.push(b.path):ok++}
+   all.textContent=`✔ ${ok} enregistré(s)`+(ex.length?` · ${ex.length} existe(nt) déjà (non remplacé)`:'');if(ok)all.classList.add('saved')}catch(e){all.textContent='⚠ '+e.message}all.disabled=false};
+  parent.append(all)}}
+// Écriture automatique (réglage) : seuls les blocs qui ont un nom de fichier sont écrits, jamais par-dessus un fichier existant.
+async function autoSave(text){
+ if(!store.get('projauto',false)||!projDir())return null;
+ let ok=0,ex=0;for(const b of codeBlocks(text).filter(b=>b.path&&b.code.trim())){try{const r=await api('project_write',{folder:projDir(),name:b.path,prompt:b.code,force:false});r.exists?ex++:ok++}catch{}}
+ return ok||ex?`💾 ${ok} fichier(s) enregistré(s) dans ${projDir()}`+(ex?` · ${ex} déjà présent(s), non remplacé(s)`:''):null}
+// Consigne donnée au modèle pour qu'il écrive des fichiers que l'application sait enregistrer.
+async function projectPrompt(){
+ const dir=projDir();if(!dir||!store.get('projmode',true))return '';
+ let files=[];try{files=(await api('project_tree',{folder:dir})).files}catch{}
+ return 'Tu travailles dans un dossier de projet. Pour CHAQUE fichier que tu crées ou modifies, écris un bloc de code dont la première ligne indique le langage puis le chemin relatif du fichier, par exemple ```python src/main.py (jamais de chemin absolu, jamais de « .. »). Donne toujours le fichier COMPLET, pas des extraits.'+(files.length?'\nFichiers déjà présents dans le projet :\n'+files.slice(0,80).join('\n'):'\nLe projet est vide pour le moment.')}
 function setAnswer(node,text,thinking){
  const was=node.querySelector('details')?.open;
  node.replaceChildren();
  if(thinking){const d=el('details');d.open=!!was;d.append(el('summary',text?'Réflexion':'💭 Réflexion en cours…'),el('div',thinking.slice(-4000)));node.append(d)}
  if(text)rich(node,text);else if(!thinking)node.textContent='…'}
-function picture(src){const i=el('img');i.src=src;i.alt='Image créée';i.onclick=()=>zoom(src);i.onload=toBottom;i.onerror=()=>i.replaceWith(el('div','Image supprimée.','mut'));return i}
+function picture(src){if(/\.webm$/.test(src)){const v=el('video');v.src=src;v.controls=true;v.loop=true;v.autoplay=true;v.muted=true;v.style.maxWidth='100%';v.onloadeddata=toBottom;v.onerror=()=>v.replaceWith(el('div','Vidéo supprimée.','mut'));return v}const i=el('img');i.src=src;i.alt='Image créée';i.onclick=()=>zoom(src);i.onload=toBottom;i.onerror=()=>i.replaceWith(el('div','Image supprimée.','mut'));return i}
 function zoom(src){$('#viewerimg').src=src;$('#viewer').classList.remove('hide')}
 $('#viewer').onclick=()=>$('#viewer').classList.add('hide');
 function messageNode(m){
  if(m.role==='user'){const d=el('div',m.show??m.content,'msg me');if(m.files?.length||m.pics?.length||m.imgs){const f=el('div');f.append(...(m.pics||[]).map(src=>{const i=new Image();i.src=src;i.className='pic';i.onclick=()=>zoom(src);return i}));if(m.imgs&&!m.pics?.length)f.append(el('span','🖼 '+m.imgs+' image'+(m.imgs>1?'s':''),'chip'));f.append(...(m.files||[]).map(n=>el('span','📄 '+n,'chip')));d.prepend(f)}return d}
  const d=el('div',null,'msg ai');
  if(m.role==='image'){d.append(el('div','🖼 '+m.prompt,'mut'),picture(m.src),button('📂 Ouvrir le dossier',()=>api('open_folder',{folder:'image',name:m.file})))}
- else setAnswer(d,m.content,'');
+ else{setAnswer(d,m.content,'');if(m.role==='assistant'&&m.content)d.append(speakBtn(()=>m.content))}
  return d}
 
 /* ---------- Fichiers joints (texte et images : joindre, glisser-déposer, Ctrl+V) ---------- */
@@ -572,7 +672,7 @@ function render(s){
    waiting=false;waitCard?.remove();waitCard=null;bubble.classList.remove('hide');setBusy();
    if(r.error)bubble.append(el('div','⚠ '+r.error,'red'));
    if(r.text)replyChat.messages.push({role:'assistant',content:r.text});else replyChat.messages.pop();
-   saveChats();
+   saveChats();const doneBubble=bubble,doneText=r.text;if(r.text){bubble.append(speakBtn(()=>doneText));if(store.get('autospeak',false))api('voice_speak',{prompt:doneText,lang:voiceLang()}).catch(()=>{})}autoSave(doneText).then(m=>{if(m&&doneBubble)doneBubble.append(el('div',m,'mut'))}).catch(()=>{});
    $('#chatinfo').textContent=`Terminé en ${dur(r.elapsed)} · ${r.tokens} tokens`+(r.tps?` · ${r.tps.toFixed(1)} tokens/s`:'');bubble=null}
   if(stick)toBottom()}
 }
@@ -745,7 +845,7 @@ async function send(){
  if(busy())return;
  if(!current){await say('Télécharge ou choisis d\'abord un modèle.');return}
  const model=current;
- if(kindOf(model)==='image'){if(!text)return;$('#say').value='';grow();$('#empty').classList.add('hide');try{await generateImage(text)}catch(e){await say(e.message)}return}
+ if(kindOf(model)==='image'||kindOf(model)==='video'){if(!text)return;$('#say').value='';grow();$('#empty').classList.add('hide');try{await generateImage(text)}catch(e){await say(e.message)}return}
  const sent=files.slice(),docs=sent.filter(f=>!f.image),pics=sent.filter(f=>f.image).map(f=>f.image);
  const info=locals.find(m=>m.name===model);
  if(pics.length&&!info?.vision){await say('Ce modèle ne sait pas lire les images. Cherche un modèle « 👁 Texte + vision » dans Rechercher (il se télécharge avec son fichier de vision), puis choisis-le ici.');return}
@@ -762,7 +862,7 @@ async function send(){
   target.messages.push(message);
   // Seule la dernière image est envoyée en entier (les plus anciennes ne sont plus en mémoire) : moins de calcul, moins de RAM.
   const lastPics=target.messages.map((m,i)=>m.pics?.length?i:-1).reduce((a,b)=>Math.max(a,b),-1);
-  const sysMsg=(store.get('sys','')||'').trim();const history=(sysMsg?[{role:'system',content:sysMsg}]:[]).concat(target.messages.filter(m=>m.role!=='image').map((m,i,all)=>({role:m.role,content:m.pics?.length&&m===target.messages[lastPics]?[{type:'text',text:m.content},...m.pics.map(u=>({type:'image_url',image_url:{url:u}}))]:m.content})));
+  const sysMsg=[(store.get('sys','')||'').trim(),await projectPrompt()].filter(Boolean).join('\n\n');const history=(sysMsg?[{role:'system',content:sysMsg}]:[]).concat(target.messages.filter(m=>m.role!=='image').map((m,i,all)=>({role:m.role,content:m.pics?.length&&m===target.messages[lastPics]?[{type:'text',text:m.content},...m.pics.map(u=>({type:'image_url',image_url:{url:u}}))]:m.content})));
   try{replyId=(await api('chat',{messages:history,max_tokens:+$('#maxt').value,...(store.get('temp','auto')==='auto'?{}:{temperature:+store.get('temp')})})).id}catch(e){target.messages.pop();throw e}
   bubble=answer;replyChat=target;waiting=true;saveChats();
   // La carte apparaît tout de suite, sans attendre le premier relevé.
@@ -798,7 +898,7 @@ function browse(target,kind){return button(kind==='file'?'Parcourir un fichier�
 
 /* ---------- Images : avec un modèle d'image choisi, un message dans le chat crée l'image ---------- */
 let imgJob=null;
-const imgSet=()=>({ratio:store.get('imgratio','square'),seed:store.get('imgseed',''),size:+store.get('imgsize',512),steps:+store.get('imgsteps',20),neg:store.get('imgneg','blurry, low quality, bad hands'),folder:store.get('imgfolder','./outputs/images'),tr:store.get('imgtr',true)});
+const imgSet=()=>({ratio:store.get('imgratio','hd1080'),comp:store.get('imgcomp','double'),seed:store.get('imgseed',''),size:+store.get('imgsize',512),steps:+store.get('imgsteps',12),neg:store.get('imgneg','blurry, low quality, bad hands'),folder:store.get('imgfolder','./outputs/images'),tr:store.get('imgtr',true)});
 const REFUSED=/^\s*(refus|i'?m sorry|i am sorry|i can'?[t’]|je suis désolé|désolé,|je ne peux pas|je ne suis pas en mesure|as an ai)/i;
 // Un tour de modèle de texte (chargé à la demande) : renvoie la phrase traitée, ou null si annulé.
 async function runText(modelName,mode,text,label,status){
@@ -814,15 +914,16 @@ async function runText(modelName,mode,text,label,status){
   return out}}
 async function generateImage(description){
  if(busy())return;
- const models=locals.filter(usable),model=models.find(m=>m.name===current&&kindOf(m.name)==='image');
- if(!model){await say('Choisis d\'abord un modèle d\'image en bas.');return}
+ const models=locals.filter(usable),model=models.find(m=>m.name===current&&(kindOf(m.name)==='image'||kindOf(m.name)==='video'));
+ if(!model){await say('Choisis d\'abord un modèle d\'image ou de vidéo en bas.');return}
+ const kindNow=kindOf(model.name);
  const set=imgSet(),textModel=models.find(m=>kindOf(m.name)==='text');
  // Ton message (le prompt tapé) apparaît comme une vraie bulle de discussion, exactement comme pour le texte,
  // pour qu'on le revoie toujours clairement, même en rouvrant la conversation plus tard.
  const target=ensureChat(description),mine={role:'user',content:description,show:description};
  target.messages.push(mine);saveChats();
  $('#empty').classList.add('hide');$('#msgs').append(messageNode(mine));toBottom();
- const c=addCard('🖼 '+short(model.name)),status=el('div');
+ const c=addCard((kindNow==='video'?'🎬 ':'🖼 ')+short(model.name)),status=el('div');
  c.append(status);
  loading={cancel:false};setBusy();
  let r;
@@ -830,14 +931,14 @@ async function generateImage(description){
   let prompt=description;
   // La description (en français) est traduite en anglais par le modèle de texte : les modèles d'image la comprennent mieux.
   if(set.tr&&textModel){const t=await runText(textModel.name,'translate',description,'Traduction de ta description en anglais…',status);if(t===null){c.remove();return}prompt=t}
-  r=await launch(model.name,'image',false,{prompt,negative:set.neg,output_dir:set.folder,size:set.size,steps:set.steps,ratio:set.ratio,...(set.seed===''||set.seed==null?{}:{seed:+set.seed})});
+  r=await launch(model.name,kindNow,false,{prompt,negative:set.neg,output_dir:set.folder,size:set.size,steps:set.steps,ratio:set.ratio,compression:set.comp,...(set.seed===''||set.seed==null?{}:{seed:+set.seed})});
  }catch(e){status.replaceChildren(el('div',e.message,'red'));return}
  finally{loading=null;setBusy()}
  if(!r){c.remove();return}
  const info=el('div','Démarrage…'),bar=el('div',null,'bar'),fill=el('i');bar.append(fill);
  // Si le modèle a traduit la description, on affiche le prompt final (anglais) réellement envoyé au moteur.
  status.replaceChildren(el('div','Prompt envoyé au moteur : '+r.prompt,'mut'),info,bar);
- remember(model.name,'image');imgJob={file:r.file,status,info,bar,fill,prompt:r.prompt,chat:target};setBusy();tick()}
+ remember(model.name,kindNow);imgJob={file:r.file,status,info,bar,fill,prompt:r.prompt,chat:target};setBusy();tick()}
 function updateImageCard(e){
  const j=imgJob;if(!j)return;
  const end=()=>{imgJob=null;setBusy()};
@@ -1200,12 +1301,27 @@ drawChats();loadModels().catch(()=>{});api('engines_install',{}).catch(()=>{});t
 document.querySelector('img.logo').src=document.querySelector('link[rel=icon]').href;
 
 /* Réglages des images (gardés sur ce PC) */
-{const S=imgSet();$('#i-size').value=String(S.size);$('#i-steps').value=S.steps;$('#i-neg').value=S.neg;$('#i-folder').value=S.folder;$('#i-tr').checked=S.tr;
- $('#i-size').onchange=e=>store.set('imgsize',+e.target.value);
- $('#i-steps').onchange=e=>store.set('imgsteps',Math.min(80,Math.max(1,+e.target.value||20)));
+{const S=imgSet();$('#i-size').value=String(S.size);$('#i-steps').value=S.steps;$('#i-neg').value=S.neg;$('#i-folder').value=S.folder;$('#i-tr').checked=S.tr;$('#i-comp').value=S.comp;
+ const updateImgHint=()=>{
+  const ratio=$('#i-ratio').value,comp=$('#i-comp').value,sz=+$('#i-size').value||512;
+  const fixed=ratio==='hd1080'||ratio==='hd720';
+  $('#i-sizelab').classList.toggle('hide',fixed);
+  const [tw,th]=ratio==='hd1080'?[1920,1080]:ratio==='hd720'?[1280,720]:ratio==='portrait'?[sz,Math.min(1536,Math.floor(sz*1.5/64)*64)]:ratio==='landscape'?[Math.min(1536,Math.floor(sz*1.5/64)*64),sz]:[sz,sz];
+  const r32=v=>Math.max(256,Math.floor((v+16)/32)*32);
+  const [gw,gh]=comp==='double'?(ratio==='hd1080'?[512,288]:[r32(Math.floor(tw/4)),r32(Math.floor(th/4))]):comp==='single'?(ratio==='hd1080'?[960,544]:[r32(Math.floor(tw/2)),r32(Math.floor(th/2))]):[tw,th];
+  $('#i-comphint').textContent=comp==='double'
+   ?`Double compression : calcul rapide en ${gw}×${gh} (EasyCache + 1 passe) → agrandissement progressif en ${tw}×${th} + fichier JPEG compressé (~100–200 Ko).`
+   :comp==='single'
+   ?`Compression simple : calcul en ${gw}×${gh} (EasyCache) → agrandissement net en ${tw}×${th} + fichier JPEG haute qualité.`
+   :`Natif : calcul complet en ${tw}×${th} (PNG) — très long sans carte graphique dédiée.`;
+ };
+ $('#i-size').onchange=e=>{store.set('imgsize',+e.target.value);updateImgHint()};
+ $('#i-steps').onchange=e=>store.set('imgsteps',Math.min(80,Math.max(1,+e.target.value||12)));
  $('#i-neg').onchange=e=>store.set('imgneg',e.target.value);
  $('#i-folder').onchange=e=>store.set('imgfolder',e.target.value.trim()||'./outputs/images');
- $('#i-tr').onchange=e=>store.set('imgtr',e.target.checked)}
+ $('#i-tr').onchange=e=>store.set('imgtr',e.target.checked);
+ $('#i-comp').onchange=e=>{store.set('imgcomp',e.target.value);updateImgHint()};
+ window._updateImgHint=updateImgHint}
 
 /* Sous-pages des réglages + nouveaux réglages (gardés sur ce PC) */
 {const showSub=n=>{document.querySelectorAll('#t-settings .sub').forEach(x=>x.classList.toggle('hide',x.id!=='sub-'+n));document.querySelectorAll('#subnav button').forEach(x=>x.classList.toggle('go',x.dataset.sub===n));store.set('sub',n)};
@@ -1213,11 +1329,11 @@ document.querySelector('img.logo').src=document.querySelector('link[rel=icon]').
  showSub(document.querySelector('#sub-'+store.get('sub','text'))?store.get('sub','text'):'text');
  $('#s-temp').value=String(store.get('temp','auto'));$('#s-temp').onchange=e=>store.set('temp',e.target.value);
  $('#s-sys').value=store.get('sys','');$('#s-sys').onchange=e=>store.set('sys',e.target.value.slice(0,2000));
- $('#i-ratio').value=store.get('imgratio','square');$('#i-ratio').onchange=e=>store.set('imgratio',e.target.value);
+ $('#i-ratio').value=store.get('imgratio','hd1080');$('#i-ratio').onchange=e=>{store.set('imgratio',e.target.value);window._updateImgHint?.()};
  $('#i-seed').value=store.get('imgseed','');$('#i-seed').onchange=e=>store.set('imgseed',e.target.value.trim()===''?'':Math.trunc(+e.target.value)||0);
  const applyLook=()=>{document.body.style.fontSize=store.get('font',14.5)+'px';document.body.classList.toggle('calm',!!store.get('calm',false))};
  $('#a-font').value=String(store.get('font',14.5));$('#a-font').onchange=e=>{store.set('font',+e.target.value);applyLook()};
  $('#a-calm').checked=!!store.get('calm',false);$('#a-calm').onchange=e=>{store.set('calm',e.target.checked);applyLook()};
  $('#u-auto').checked=!!store.get('autoupd',true);$('#u-auto').onchange=e=>store.set('autoupd',e.target.checked);
- applyLook();['#s-temp','#i-ratio','#i-size','#a-font','#ctx','#maxt','#rammode'].forEach(x=>dropdown($(x)))}
+ applyLook();window._updateImgHint?.();['#s-temp','#i-ratio','#i-size','#i-comp','#a-font','#ctx','#maxt','#rammode'].forEach(x=>dropdown($(x)))}
 </script></body></html>

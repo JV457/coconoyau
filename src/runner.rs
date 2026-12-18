@@ -1,11 +1,13 @@
 //! Un seul moteur à la fois : llama.cpp (texte) OU stable-diffusion.cpp (image).
 //! Les options mémoire sont choisies d'après le `--help` du moteur installé,
 //! car leurs noms changent d'une version à l'autre.
-use crate::compat::Ram;
+use crate::compat::{self, Family, Ram};
+use crate::image_post::{self, Compression};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const LLM_PORT: u16 = 8081;
@@ -54,6 +56,34 @@ pub fn sd_ram_flags(help: &str, ram: Ram, model: &str) -> Vec<String> {
     else if help.contains("--diffusion-fa") { f.push("--diffusion-fa".into()); }
     // Décodage de l'image par petites tuiles : gros gain au moment le plus gourmand.
     if help.contains("--vae-tiling") { f.push("--vae-tiling".into()); }
+    f
+}
+
+/// Options d'accélération et d'optimisation pour `sd-cli` (compression simple ou double).
+pub fn sd_speed_flags(help: &str, model: &str, gen_w: u32, gen_h: u32, compression: Compression) -> Vec<String> {
+    let mut f = Vec::new();
+    if compression == Compression::None { return f; }
+    // Cache des étapes intermédiaires (DiT = easycache, UNet = ucache) : saute les passes redondantes.
+    if help.contains("--cache-mode") {
+        let heavy = compat::image_family(model) == Family::Heavy;
+        if heavy && help.contains("easycache") {
+            f.extend(strings(&["--cache-mode", "easycache"]));
+            if compression == Compression::Double && help.contains("--cache-option") {
+                f.extend(strings(&["--cache-option", "threshold=0.25"]));
+            }
+        } else if !heavy && help.contains("ucache") {
+            f.extend(strings(&["--cache-mode", "ucache"]));
+        }
+    }
+    // En double compression : une seule passe par étape (CFG = 1.0) -> 2× plus rapide.
+    if compression == Compression::Double && help.contains("--cfg-scale") {
+        f.extend(strings(&["--cfg-scale", "1.0"]));
+    }
+    // Sur les grandes images, des tuiles VAE plus larges (512×512, recouvrement réduit) évitent de recalculer 3× les bords.
+    if (gen_w > 512 || gen_h > 512) && help.contains("--vae-tiling") {
+        if help.contains("--vae-tile-size") { f.extend(strings(&["--vae-tile-size", "512x512"])); }
+        if help.contains("--vae-tile-overlap") { f.extend(strings(&["--vae-tile-overlap", "0.125"])); }
+    }
     f
 }
 
@@ -134,6 +164,27 @@ pub struct Task {
     /// (vu en pratique avec l'erreur « dflash requires ctx_other »), pas avec le moteur
     /// lui-même. `None` si la tâche a été lancée en RAM normale (rien à essayer de moins).
     pub retry: Option<RetrySpec>,
+    /// Post-traitement asynchrone d'une image (agrandissement HD + compression fichier).
+    pub post: Option<PostImage>,
+}
+
+#[derive(Clone, Default)]
+pub enum PostState {
+    #[default]
+    Pending,
+    Working,
+    Done,
+    Failed(String),
+}
+
+#[derive(Clone)]
+pub struct PostImage {
+    pub raw: PathBuf,
+    pub final_path: PathBuf,
+    pub target_w: u32,
+    pub target_h: u32,
+    pub mode: Compression,
+    pub state: Arc<Mutex<PostState>>,
 }
 
 /// Tout ce qu'il faut pour relancer un chat identique, en RAM normale, si le moteur
@@ -165,6 +216,11 @@ pub struct ImageRequest<'a> {
     pub steps: u32,
     /// None = graine au hasard ; un nombre = même image à chaque fois pour la même description.
     pub seed: Option<i64>,
+    /// Encodeur de texte (--llm) et VAE (--vae) pour les modèles Qwen Image, dont le fichier
+    /// du modèle ne contient que le transformeur de diffusion.
+    pub qwen_parts: Option<(PathBuf, PathBuf)>,
+    /// Niveau de compression (aucune, simple ou double).
+    pub compression: Compression,
 }
 
 pub struct AudioRequest<'a> {
@@ -176,8 +232,10 @@ pub struct AudioRequest<'a> {
     pub seed: Option<i64>,
 }
 
-/// Format de l'image : carré, portrait (plus haut, garde la tête d'un personnage en pied) ou paysage.
+/// Format de l'image : carré, portrait, paysage ou Full HD 16:9 (1920×1080).
 pub fn dimensions(size: u32, ratio: &str) -> (u32, u32) {
+    if ratio == "hd1080" { return (1920, 1080); }
+    if ratio == "hd720" { return (1280, 720); }
     let size = size.clamp(256, 1536) / 64 * 64;
     let long = ((size as f64 * 1.5) as u32 / 64 * 64).min(1536);
     match ratio { "portrait" => (size, long), "landscape" => (long, size), _ => (size, size) }
@@ -208,6 +266,9 @@ impl Runner {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        if let Some(post) = self.task.as_ref().and_then(|t| t.post.as_ref()) {
+            if post.raw != post.final_path { let _ = std::fs::remove_file(&post.raw); }
         }
         self.task = None;
     }
@@ -252,7 +313,7 @@ impl Runner {
             exe: exe.to_string(), model: model.to_path_buf(), mmproj: mmproj.map(Path::to_path_buf),
             ctx, threads, gpu, load_secs,
         });
-        self.task = Some(Task { mode: Mode::Chat, model: name.into(), started: Instant::now(), estimate: load_secs, steps: 0, output: None, ready: false, options: extra.join(" "), ctx, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry });
+        self.task = Some(Task { mode: Mode::Chat, model: name.into(), started: Instant::now(), estimate: load_secs, steps: 0, output: None, ready: false, options: extra.join(" "), ctx, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry, post: None });
         Ok(())
     }
 
@@ -263,21 +324,92 @@ impl Runner {
         std::fs::create_dir_all(req.folder).map_err(|e| format!("Dossier de sauvegarde inutilisable : {e}"))?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let folder = std::path::absolute(req.folder).map_err(|e| e.to_string())?;
-        let output = folder.join(format!("image_{stamp}.png"));
-        let mut args: Vec<String> = vec![
-            "-m".into(), model.display().to_string(),
+        let ext = req.compression.extension();
+        let output = folder.join(format!("image_{stamp}.{ext}"));
+        let (gen_w, gen_h) = image_post::generation_dimensions(req.width, req.height, req.compression);
+        let needs_post = req.compression != Compression::None || (gen_w, gen_h) != (req.width, req.height);
+        let sd_output = if needs_post { folder.join(format!(".image_{stamp}.raw.png")) } else { output.clone() };
+        let help = help_text(exe)?;
+        let mut args: Vec<String> = Vec::new();
+        match &req.qwen_parts {
+            // Qwen Image : le .gguf est le transformeur seul ; l'encodeur de texte et le VAE sont à côté.
+            Some((llm, vae)) => args.extend([
+                "--diffusion-model".into(), model.display().to_string(),
+                "--llm".into(), llm.display().to_string(),
+                "--vae".into(), vae.display().to_string(),
+                "--offload-to-cpu".into(),
+            ]),
+            None => args.extend(["-m".into(), model.display().to_string()]),
+        }
+        args.extend([
             "-p".into(), req.prompt.to_string(),
-            "-o".into(), output.display().to_string(),
-            "-W".into(), req.width.to_string(), "-H".into(), req.height.to_string(),
+            "-o".into(), sd_output.display().to_string(),
+            "-W".into(), gen_w.to_string(), "-H".into(), gen_h.to_string(),
             "--steps".into(), req.steps.to_string(),
             "-t".into(), threads.to_string(),
-        ];
-        if !req.negative.is_empty() { args.extend(["--negative-prompt".into(), req.negative.to_string()]); }
+        ]);
+        // En double compression, CFG = 1.0 (1 passe au lieu de 2) : pas de prompt négatif envoyé.
+        if req.compression != Compression::Double && !req.negative.is_empty() {
+            args.extend(["--negative-prompt".into(), req.negative.to_string()]);
+        }
         if let Some(seed) = req.seed { args.extend(["-s".into(), seed.to_string()]); }
-        let extra = if ram == Ram::Normal { Vec::new() } else { sd_ram_flags(&help_text(exe)?, ram, &model.display().to_string()) };
+        let mut extra = if ram == Ram::Normal { Vec::new() } else { sd_ram_flags(&help, ram, &model.display().to_string()) };
+        // Sur une petite image générée (<= 512×512), --vae-tiling découpe inutilement en 6 tuiles (~6× plus lent).
+        if gen_w <= 512 && gen_h <= 512 {
+            extra.retain(|f| f != "--vae-tiling");
+        }
+        let speed = sd_speed_flags(&help, &model.display().to_string(), gen_w, gen_h, req.compression);
+        extra.extend(speed);
         args.extend(extra.clone());
+        let mut opts_desc = extra.join(" ");
+        if needs_post {
+            let tag = format!("{} ({gen_w}×{gen_h} → {}×{})", req.compression.label(), req.width, req.height);
+            opts_desc = if opts_desc.is_empty() { tag } else { format!("{tag} · {opts_desc}") };
+        }
+        let post = needs_post.then(|| PostImage {
+            raw: sd_output,
+            final_path: output.clone(),
+            target_w: req.width,
+            target_h: req.height,
+            mode: req.compression,
+            state: Arc::new(Mutex::new(PostState::Pending)),
+        });
         self.spawn(exe, &args)?;
-        self.task = Some(Task { mode: Mode::Image, model: name.into(), started: Instant::now(), estimate, steps: req.steps, output: Some(output.clone()), ready: false, options: extra.join(" "), ctx: 0, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry: None });
+        self.task = Some(Task { mode: Mode::Image, model: name.into(), started: Instant::now(), estimate, steps: req.steps, output: Some(output.clone()), ready: false, options: opts_desc, ctx: 0, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry: None, post });
+        Ok(output)
+    }
+
+    /// Lance `sd-cli -M vid_gen` pour un modèle vidéo Wan (fichier .gguf) et écrit un .webm.
+    #[allow(clippy::too_many_arguments)]
+    pub fn video(&mut self, exe: &str, name: &str, model: &Path, root: &Path, prompt: &str, negative: &str, folder: &Path,
+                 (width, height): (u32, u32), steps: u32, seed: Option<i64>, threads: usize, estimate: f64) -> Result<PathBuf, String> {
+        Self::check(exe)?;
+        let (vae, t5) = wan_parts(model, root);
+        let vae = vae.ok_or("Il manque le VAE de Wan (wan_2.1_vae… pour Wan 2.1, Wan2.2_VAE… pour Wan 2.2) : télécharge-le dans le même dossier que le modèle.")?;
+        let t5 = t5.ok_or("Il manque l'encodeur de texte umt5-xxl (umt5-xxl-encoder-….gguf) : télécharge-le dans le même dossier que le modèle.")?;
+        self.stop();
+        std::fs::create_dir_all(folder).map_err(|e| format!("Dossier de sauvegarde inutilisable : {e}"))?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let folder = std::path::absolute(folder).map_err(|e| e.to_string())?;
+        let output = folder.join(format!("video_{stamp}.webm"));
+        let mut args: Vec<String> = vec![
+            "-M".into(), "vid_gen".into(),
+            "--diffusion-model".into(), model.display().to_string(),
+            "--vae".into(), vae.display().to_string(),
+            "--t5xxl".into(), t5.display().to_string(),
+            "-p".into(), prompt.to_string(),
+            "-o".into(), output.display().to_string(),
+            "-W".into(), width.to_string(), "-H".into(), height.to_string(),
+            "--video-frames".into(), "17".into(), "--fps".into(), "16".into(),
+            "--steps".into(), steps.to_string(),
+            "--cfg-scale".into(), "6".into(),
+            "-t".into(), threads.to_string(),
+            "--offload-to-cpu".into(), "--vae-tiling".into(),
+        ];
+        if !negative.is_empty() { args.extend(["--negative-prompt".into(), negative.to_string()]); }
+        if let Some(seed) = seed { args.extend(["-s".into(), seed.to_string()]); }
+        self.spawn(exe, &args)?;
+        self.task = Some(Task { mode: Mode::Image, model: name.into(), started: Instant::now(), estimate, steps, output: Some(output.clone()), ready: false, options: "--offload-to-cpu --vae-tiling".into(), ctx: 0, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry: None, post: None });
         Ok(output)
     }
 
@@ -306,7 +438,7 @@ impl Runner {
         ];
         if let Some(seed) = req.seed { args.extend(["--request-option".into(), format!("seed={seed}")]); }
         self.spawn(exe, &args)?;
-        self.task = Some(Task { mode: Mode::Audio, model: name.into(), started: Instant::now(), estimate, steps: 8, output: Some(output.clone()), ready: false, options: String::new(), ctx: req.duration, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry: None });
+        self.task = Some(Task { mode: Mode::Audio, model: name.into(), started: Instant::now(), estimate, steps: 8, output: Some(output.clone()), ready: false, options: String::new(), ctx: req.duration, model_bytes: 0, peak_ram: 0, finished_secs: None, retried: false, retry: None, post: None });
         Ok(output)
     }
 
@@ -333,10 +465,71 @@ pub fn clean_tags(raw: &str) -> String {
     crate::weights::normalize(&joined)
 }
 
-/// Nom d'image généré par l'application, et rien d'autre.
+/// Nom d'image généré par l'application, et rien d'autre (.png, .jpg ou .webp).
 pub fn valid_image_name(name: &str) -> bool {
-    name.strip_prefix("image_").and_then(|n| n.strip_suffix(".png"))
+    let Some(rest) = name.strip_prefix("image_") else { return false };
+    let stem = rest.strip_suffix(".png")
+        .or_else(|| rest.strip_suffix(".jpg"))
+        .or_else(|| rest.strip_suffix(".webp"));
+    stem.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Nom de vidéo généré par l'application, et rien d'autre.
+pub fn valid_video_name(name: &str) -> bool {
+    name.strip_prefix("video_").and_then(|n| n.strip_suffix(".webm"))
         .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Image ou vidéo créée par l'application.
+pub fn valid_output_name(name: &str) -> bool { valid_image_name(name) || valid_video_name(name) }
+
+/// Pièces d'un modèle vidéo Wan : le VAE et l'encodeur de texte (umt5), cherchés d'abord à côté du
+/// modèle, puis dans tout le dossier des modèles. Pour Wan 2.2 on prend le VAE « 2.2 », sinon le « 2.1 ».
+pub fn wan_parts(model: &Path, root: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { if depth > 0 { walk(&p, depth - 1, out); } } else { out.push(p); }
+        }
+    }
+    let mut files = Vec::new();
+    if let Some(d) = model.parent() { walk(d, 0, &mut files); }
+    walk(root, 2, &mut files);
+    let name = model.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let v22 = name.contains("2.2") || name.contains("2_2");
+    let lower = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let is_gguf_or_st = |n: &str| n.ends_with(".gguf") || n.ends_with(".safetensors");
+    let vae = files.iter().find(|p| { let n = lower(p); is_gguf_or_st(&n) && n.contains("vae") && (n.contains("2.2") || n.contains("2_2")) == v22 }).cloned();
+    let t5 = files.iter().find(|p| { let n = lower(p); n.ends_with(".gguf") && n.contains("umt5") }).cloned()
+        .or_else(|| files.iter().find(|p| { let n = lower(p); is_gguf_or_st(&n) && n.contains("umt5") }).cloned());
+    (vae, t5)
+}
+
+/// Pièces dont un modèle Qwen Image a besoin en plus de son fichier : (dépôt, fichier, taille, SHA256).
+/// Les tailles et empreintes sont celles publiées par Hugging Face : elles servent à refuser
+/// tout fichier tronqué ou corrompu.
+pub const QWEN_PARTS: [(&str, &str, u64, &str); 2] = [
+    ("Comfy-Org/Qwen-Image-2.1", "vae/qwen_image_2.1_vae_bf16.safetensors", 675_509_688,
+     "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"),
+    ("Qwen/Qwen3-VL-8B-Instruct-GGUF", "Qwen3VL-8B-Instruct-Q4_K_M.gguf", 5_027_784_800,
+     "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"),
+];
+
+/// Vrai pour un modèle Qwen Image au format GGUF (transformeur seul, sans encodeur de texte).
+pub fn is_qwen_image_gguf(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("qwen-image") && n.ends_with(".gguf")
+}
+
+/// Chemins (encodeur de texte, VAE) déjà téléchargés dans le dossier des modèles, avec la
+/// bonne taille ; `None` pour ce qui manque ou est incomplet.
+pub fn qwen_parts(root: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let find = |i: usize| {
+        let (repo, file, size, _) = QWEN_PARTS[i];
+        crate::storage::local_path(root, repo, file).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == size))
+    };
+    (find(1), find(0))
 }
 
 /// Nom de musique généré par l'application, et rien d'autre.
@@ -348,6 +541,42 @@ pub fn valid_audio_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qwen_image_gguf_needs_its_own_encoder_and_vae() {
+        assert!(is_qwen_image_gguf("qwen-image-2.1-step90000-Q4_K_M.gguf"));
+        assert!(!is_qwen_image_gguf("qwen-image-2.1-step90000-FP8-comfy.safetensors"));
+        assert!(!is_qwen_image_gguf("flux1-dev-Q4_K_M.gguf"));
+        let d = std::env::temp_dir().join(format!("qwen_parts_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(qwen_parts(&d), (None, None));
+        // Un fichier de la bonne taille est reconnu ; un fichier tronqué ne l'est pas.
+        let (repo, file, size, _) = QWEN_PARTS[0];
+        let path = crate::storage::local_path(&d, repo, file).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"tronque").unwrap();
+        assert_eq!(qwen_parts(&d).1, None);
+        std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+        assert_eq!(qwen_parts(&d).1, Some(path));
+        assert_eq!(qwen_parts(&d).0, None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn wan_parts_pick_the_right_vae_and_encoder() {
+        let d = std::env::temp_dir().join(format!("wan_parts_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["wan2.1_t2v_1.3b-q4_0.gguf", "Wan2.2-TI2V-5B-Q3_K_S.gguf", "wan_2.1_vae_fp32-f16.gguf", "Wan2.2_VAE.safetensors", "umt5-xxl-encoder-q4_k_m.gguf"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        let name = |p: Option<PathBuf>| p.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+        let (v, t) = wan_parts(&d.join("wan2.1_t2v_1.3b-q4_0.gguf"), &d);
+        assert_eq!(name(v), "wan_2.1_vae_fp32-f16.gguf"); assert_eq!(name(t), "umt5-xxl-encoder-q4_k_m.gguf");
+        let (v, _) = wan_parts(&d.join("Wan2.2-TI2V-5B-Q3_K_S.gguf"), &d);
+        assert_eq!(name(v), "Wan2.2_VAE.safetensors");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn new_llama_syntax() {
         let help = "-fa, --flash-attn [on|off|auto]\n-ctk, --cache-type-k T\n-ctv, --cache-type-v T\n-lm, --load-mode MODE\n-np, --parallel N\n-cram, --cache-ram N\n-ub, --ubatch-size N";
@@ -389,11 +618,25 @@ mod tests {
         assert_eq!(dimensions(1024, "portrait"), (1024, 1536));
         assert_eq!(dimensions(1500, "portrait"), (1472, 1536)); // plafonné à 1536
         assert_eq!(dimensions(100, "carré"), (256, 256));
+        assert_eq!(dimensions(512, "hd1080"), (1920, 1080));
+        assert_eq!(dimensions(1024, "hd720"), (1280, 720));
+    }
+
+    #[test]
+    fn speed_flags_for_compression() {
+        let help = "--cache-mode easycache ucache --cache-option --cfg-scale --vae-tiling --vae-tile-size --vae-tile-overlap";
+        assert!(sd_speed_flags(help, "qwen-image.gguf", 1920, 1088, Compression::None).is_empty());
+        let s = sd_speed_flags(help, "qwen-image.gguf", 960, 544, Compression::Single).join(" ");
+        assert!(s.contains("--cache-mode easycache") && !s.contains("--cfg-scale") && s.contains("--vae-tile-size 512x512"));
+        let d = sd_speed_flags(help, "qwen-image.gguf", 512, 288, Compression::Double).join(" ");
+        assert!(d.contains("--cache-mode easycache") && d.contains("--cache-option threshold=0.25") && d.contains("--cfg-scale 1.0") && !d.contains("--vae-tile-size"));
     }
 
     #[test]
     fn image_names() {
-        assert!(valid_image_name("image_123.png"));
-        for bad in ["../image_1.png", "image_.png", "image_1/../x.png", "a.png"] { assert!(!valid_image_name(bad)); }
+        assert!(valid_video_name("video_123.webm") && !valid_video_name("video_1.png") && !valid_video_name("../video_1.webm"));
+        assert!(valid_output_name("image_1.png") && valid_output_name("image_2.jpg") && valid_output_name("image_3.webp") && valid_output_name("video_1.webm"));
+        assert!(valid_image_name("image_123.png") && valid_image_name("image_456.jpg") && valid_image_name("image_789.webp"));
+        for bad in ["../image_1.png", "image_.png", "image_1/../x.png", "a.png", "image_1.gif"] { assert!(!valid_image_name(bad)); }
     }
 }

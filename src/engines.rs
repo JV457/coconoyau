@@ -92,11 +92,16 @@ fn llama_source(hf: &Hf) -> (String, u64) {
     found.unwrap_or((if cfg!(target_os = "linux") { PINNED_LLAMA_LINUX } else { PINNED_LLAMA }.into(), 0))
 }
 
-fn sd_source(hf: &Hf) -> (String, u64) {
+/// Dernière version publiée de stable-diffusion.cpp, ou `None` si GitHub ne répond pas.
+fn sd_latest(hf: &Hf) -> Option<(String, u64)> {
     let (prefix, suffix) = if cfg!(target_os = "linux") { ("sd-", "-x86_64.zip") } else { ("sd-", "bin-win-cpu-x64.zip") };
-    let found = hf.get(&format!("{}/repos/leejet/stable-diffusion.cpp/releases/latest", api()), None).ok()
+    hf.get(&format!("{}/repos/leejet/stable-diffusion.cpp/releases/latest", api()), None).ok()
         .and_then(|mut r| r.body_mut().read_json::<Release>().ok())
-        .and_then(|r| pick(&r.assets, prefix, suffix));
+        .and_then(|r| pick(&r.assets, prefix, suffix))
+}
+
+fn sd_source(hf: &Hf) -> (String, u64) {
+    let found = sd_latest(hf);
     found.unwrap_or((if cfg!(target_os = "linux") { PINNED_SD_LINUX } else { PINNED_SD }.into(), 0))
 }
 
@@ -168,6 +173,58 @@ fn make_executable(path: &Path) {
 #[cfg(not(unix))]
 fn make_executable(_path: &Path) {}
 
+/// Un chemin de cible de lien est sûr s'il reste dans le dossier d'installation :
+/// relatif, sans « .. » qui remonterait trop haut, sans racine.
+fn safe_link_target(target: &Path) -> bool {
+    !target.as_os_str().is_empty() && target.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+}
+
+/// Recrée un lien symbolique (les archives de moteurs en contiennent : libllama.so -> libllama.so.1 -> libllama.so.1.1.1).
+/// Sans ça, le lien devenait un fichier VIDE et le moteur plantait avec « file too short ».
+#[cfg(unix)]
+fn make_symlink(target: &Path, out: &Path) -> Result<(), String> {
+    if let Some(parent) = out.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    let _ = std::fs::remove_file(out);
+    std::os::unix::fs::symlink(target, out).map_err(|e| format!("Lien impossible : {e}"))
+}
+#[cfg(not(unix))]
+fn make_symlink(_target: &Path, _out: &Path) -> Result<(), String> { Ok(()) } // pas de liens dans les archives Windows
+
+/// Après décompression : aucune bibliothèque (.so / .dll) ne doit être vide ni cassée.
+/// Un lien vide est réparé s'il existe une vraie bibliothèque du même nom (libx.so -> libx.so.1 -> libx.so.1.2.3).
+pub(crate) fn heal_libs(dir: &Path) -> Result<(), String> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut empties = Vec::new();
+        let mut files = Vec::new();
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if meta.is_dir() { stack.push(path); continue; }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.contains(".so") { continue; }
+            if meta.is_file() && meta.len() == 0 { empties.push(name.clone()); }
+            if meta.is_file() && meta.len() > 0 { files.push(name); }
+        }
+        for name in empties {
+            let base = name.split(".so").next().unwrap_or("");
+            // vraie bibliothèque = nom.so.X.Y.Z non vide, la plus récente
+            let mut real: Vec<&String> = files.iter().filter(|f| f.starts_with(&format!("{base}.so.")) && f.matches('.').count() >= 4).collect();
+            real.sort();
+            let Some(real) = real.last() else { return Err(format!("La bibliothèque « {name} » est vide et aucune version complète n'est présente : archive incomplète.")) };
+            let target: String = if name.matches('.').count() >= 3 { (*real).clone() }
+                else if name.ends_with(".so") { format!("{base}.so.{}", real.rsplit(".so.").next().unwrap_or("1").split('.').next().unwrap_or("1")) }
+                else { (*real).clone() };
+            #[cfg(unix)]
+            make_symlink(Path::new(&target), &d.join(&name))?;
+            #[cfg(not(unix))]
+            let _ = target;
+        }
+    }
+    Ok(())
+}
+
 /// Décompresse un .zip en refusant tout chemin qui sortirait du dossier de destination
 /// (utilisé par les builds Windows, et par le build Linux de stable-diffusion.cpp).
 fn unzip(zip_path: &Path, dest: &Path) -> Result<(), String> {
@@ -178,6 +235,12 @@ fn unzip(zip_path: &Path, dest: &Path) -> Result<(), String> {
         let out = dest.join(rel);
         if entry.is_dir() { std::fs::create_dir_all(&out).map_err(|e| e.to_string())?; continue; }
         if let Some(parent) = out.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) { // lien symbolique : le contenu est sa cible
+            let mut target = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut target).map_err(|e| e.to_string())?;
+            if safe_link_target(Path::new(&target)) { make_symlink(Path::new(&target), &out)?; }
+            continue;
+        }
         let mut f = File::create(&out).map_err(|e| format!("Écriture impossible : {e}"))?;
         std::io::copy(&mut entry, &mut f).map_err(|e| format!("Décompression impossible : {e}"))?;
         make_executable(&out); // le format .zip ne garde pas toujours le droit d'exécution Unix
@@ -197,6 +260,22 @@ pub(crate) fn untar_gz(archive_path: &Path, dest: &Path) -> Result<(), String> {
         let out = dest.join(&rel);
         if entry.header().entry_type().is_dir() { std::fs::create_dir_all(&out).map_err(|e| e.to_string())?; continue; }
         if let Some(parent) = out.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        let kind = entry.header().entry_type();
+        if kind.is_symlink() { // libllama.so -> libllama.so.1 : à recréer, pas à copier (sinon fichier vide)
+            let Ok(Some(target)) = entry.link_name() else { continue };
+            if safe_link_target(&target) { make_symlink(&target, &out)?; } // cible hors du dossier : ignorée
+            continue;
+        }
+        if kind.is_hard_link() {
+            let Ok(Some(target)) = entry.link_name() else { continue };
+            let target = target.into_owned();
+            if target.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir)) { continue; }
+            let src = dest.join(&target);
+            let _ = std::fs::remove_file(&out);
+            if std::fs::hard_link(&src, &out).is_err() { std::fs::copy(&src, &out).map_err(|e| format!("Copie impossible : {e}"))?; }
+            continue;
+        }
+        if !kind.is_file() { continue; } // périphériques, fifo… : ignorés
         let mut f = File::create(&out).map_err(|e| format!("Écriture impossible : {e}"))?;
         std::io::copy(&mut entry, &mut f).map_err(|e| format!("Décompression impossible : {e}"))?;
         make_executable(&out);
@@ -212,7 +291,7 @@ fn one(hf: &Hf, url: &str, folder: &Path, state: &Mutex<EngineJob>, label: &str)
     let archive_path = folder.join(if is_tar_gz { "archive.tar.gz.part" } else { "archive.zip.part" });
     let result = download(hf, url, &archive_path, state, label).and_then(|_| {
         set(state, |s| s.message = format!("Décompression de {label}…"));
-        if is_tar_gz { untar_gz(&archive_path, folder) } else { unzip(&archive_path, folder) }
+        if is_tar_gz { untar_gz(&archive_path, folder) } else { unzip(&archive_path, folder) }.and_then(|_| heal_libs(folder))
     });
     let _ = std::fs::remove_file(&archive_path);
     result
@@ -253,6 +332,86 @@ pub fn install(hf: &Hf, dir: &Path, want_llama: bool, want_sd: bool, state: &Mut
     Ok(found)
 }
 
+/// Numéro de build de llama.cpp lu dans un nom ou une adresse : « llama-b13265/… » ou
+/// « …/llama-b13361-bin-ubuntu-x64.tar.gz » donnent 13265 et 13361.
+fn llama_build(text: &str) -> Option<u32> {
+    let rest = &text[text.find("llama-b")? + 7..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Build de llama.cpp installé, d'après le dossier de l'archive qui contient `llama-server`.
+pub fn installed_llama_build(exe: &Path) -> Option<u32> {
+    exe.ancestors().find_map(|a| a.file_name().and_then(|n| llama_build(&n.to_string_lossy())))
+}
+
+/// Met llama.cpp à jour si GitHub en propose un plus récent. La nouvelle version est installée
+/// à côté, vérifiée, puis seulement échangée avec l'ancienne : une coupure réseau ou une archive
+/// abîmée laisse le moteur actuel intact. Renvoie le nouveau chemin de `llama-server` si mis à jour.
+pub fn update_llama(hf: &Hf, dir: &Path, current: Option<&Path>, state: &Mutex<EngineJob>) -> Result<Option<PathBuf>, String> {
+    let (url, _) = llama_source(hf);
+    let latest = llama_build(&url).ok_or("Version de llama.cpp illisible.")?;
+    if current.and_then(installed_llama_build).is_some_and(|b| b >= latest) { return Ok(None); }
+    set(state, |s| *s = EngineJob { active: true, message: format!("Mise à jour de llama.cpp (b{latest})…"), ..Default::default() });
+    let (live, fresh, old) = (dir.join("llama"), dir.join("llama.new"), dir.join("llama.old"));
+    let attempt = (|| -> Result<(), String> {
+        one(hf, &url, &fresh, state, "llama.cpp (texte)")?;
+        let exe = find_exe(&fresh, &LLAMA_NAMES).ok_or("llama-server introuvable dans l'archive téléchargée.")?;
+        verify(&exe, "llama.cpp (texte)", "--model", state)
+    })();
+    if let Err(e) = attempt { let _ = std::fs::remove_dir_all(&fresh); return Err(e); }
+    swap_in(&live, &fresh, &old)?;
+    Ok(find_exe(&live, &LLAMA_NAMES))
+}
+
+/// Remplace le dossier `live` par `fresh` ; si le remplacement échoue, l'ancien est remis en place.
+fn swap_in(live: &Path, fresh: &Path, old: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(old);
+    if live.exists() { std::fs::rename(live, old).map_err(|e| format!("Remplacement impossible : {e}"))?; }
+    if let Err(e) = std::fs::rename(fresh, live) {
+        let _ = std::fs::rename(old, live); // on remet l'ancien moteur
+        return Err(format!("Remplacement impossible : {e}"));
+    }
+    let _ = std::fs::remove_dir_all(old);
+    Ok(())
+}
+
+/// Commit de stable-diffusion.cpp lu dans une adresse de téléchargement « …/sd-master-c48ce01-bin-… ».
+fn sd_commit(text: &str) -> Option<String> {
+    let rest = &text[text.find("sd-master-")? + 10..];
+    let hex: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+    (hex.len() >= 7).then_some(hex)
+}
+
+/// Commit du `sd-cli` installé, d'après sa propre ligne « … commit 999f489 » de `--version`.
+pub fn installed_sd_commit(exe: &Path) -> Option<String> {
+    let out = std::process::Command::new(exe).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let rest = &text[text.find("commit ")? + 7..];
+    let hex: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+    (hex.len() >= 7).then_some(hex)
+}
+
+/// Même principe que `update_llama`, pour stable-diffusion.cpp (images). Sans réponse de GitHub
+/// on ne fait rien : la version épinglée de secours est plus vieille et ne doit jamais remplacer l'installée.
+pub fn update_sd(hf: &Hf, dir: &Path, current: Option<&Path>, state: &Mutex<EngineJob>) -> Result<Option<PathBuf>, String> {
+    let Some((url, _)) = sd_latest(hf) else { return Ok(None) };
+    let latest = sd_commit(&url).ok_or("Version de stable-diffusion.cpp illisible.")?;
+    let installed = current.and_then(installed_sd_commit);
+    // Commits comparés sur leurs 7 premiers caractères (git les affiche plus ou moins longs).
+    if installed.as_deref().is_some_and(|c| c.len() >= 7 && latest.starts_with(&c[..7])) { return Ok(None); }
+    set(state, |s| *s = EngineJob { active: true, message: format!("Mise à jour de stable-diffusion.cpp ({})…", &latest[..7]), ..Default::default() });
+    let (live, fresh, old) = (dir.join("sd"), dir.join("sd.new"), dir.join("sd.old"));
+    let attempt = (|| -> Result<(), String> {
+        one(hf, &url, &fresh, state, "stable-diffusion.cpp (images)")?;
+        let exe = find_exe(&fresh, &SD_NAMES).ok_or("sd-cli introuvable dans l'archive téléchargée.")?;
+        verify(&exe, "stable-diffusion.cpp (images)", "prompt", state)
+    })();
+    if let Err(e) = attempt { let _ = std::fs::remove_dir_all(&fresh); return Err(e); }
+    swap_in(&live, &fresh, &old)?;
+    Ok(find_exe(&live, &SD_NAMES))
+}
+
 /// Installe le moteur de musique (audio.cpp), à part des deux autres : contrairement à
 /// llama.cpp et stable-diffusion.cpp, il n'est utile qu'à ceux qui veulent la musique.
 pub fn install_audio(hf: &Hf, dir: &Path, state: &Mutex<EngineJob>) -> Result<PathBuf, String> {
@@ -272,6 +431,39 @@ pub fn install_audio(hf: &Hf, dir: &Path, state: &Mutex<EngineJob>) -> Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn llama_builds_are_read_from_names() {
+        assert_eq!(llama_build("llama-b13265"), Some(13265));
+        assert_eq!(llama_build("https://x/download/b13361/llama-b13361-bin-ubuntu-x64.tar.gz"), Some(13361));
+        assert_eq!(llama_build("sd-master-872"), None);
+        assert_eq!(installed_llama_build(Path::new("/e/llama/llama-b13265/llama-server")), Some(13265));
+        assert_eq!(installed_llama_build(Path::new("/e/llama/llama-server")), None);
+    }
+
+    /// Essai manuel avec le vrai GitHub, sur une COPIE des moteurs :
+    /// COCO_TEST_ENGINES=/copie/engines cargo test --release real_engine_update -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_engine_update() {
+        let dir = PathBuf::from(std::env::var("COCO_TEST_ENGINES").expect("COCO_TEST_ENGINES"));
+        let hf = Hf::new();
+        let state = Mutex::new(EngineJob::default());
+        let llama = find_exe(&dir.join("llama"), &LLAMA_NAMES);
+        let sd = find_exe(&dir.join("sd"), &SD_NAMES);
+        println!("avant : llama b{:?} / sd {:?}", llama.as_deref().and_then(installed_llama_build), sd.as_deref().and_then(installed_sd_commit));
+        let l = update_llama(&hf, &dir, llama.as_deref(), &state).expect("maj llama");
+        let i = update_sd(&hf, &dir, sd.as_deref(), &state).expect("maj sd");
+        println!("après : llama b{:?} / sd {:?}", l.as_deref().and_then(installed_llama_build), i.as_deref().and_then(installed_sd_commit));
+        assert!(!dir.join("llama.new").exists() && !dir.join("sd.new").exists() && !dir.join("llama.old").exists() && !dir.join("sd.old").exists());
+        // (Pas de 2e passage « plus rien à faire » : llama.cpp publie toutes les quelques heures.)
+    }
+
+    #[test]
+    fn sd_commits_are_read_from_names() {
+        assert_eq!(sd_commit("https://x/sd-master-c48ce01-bin-Linux-Ubuntu-24.04-x86_64.zip").as_deref(), Some("c48ce01"));
+        assert_eq!(sd_commit("https://x/llama-b1-bin.zip"), None);
+    }
 
     #[test]
     fn llama_tags() {
@@ -380,5 +572,60 @@ mod tests {
             assert_ne!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o111, 0, "doit être exécutable");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untar_gz_recreates_symlinks_instead_of_empty_files() {
+        let dir = std::env::temp_dir().join(format!("coco-tar-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive_path = dir.join("t.tar.gz");
+        {
+            let gz = flate2::write::GzEncoder::new(File::create(&archive_path).unwrap(), flate2::Compression::fast());
+            let mut w = tar::Builder::new(gz);
+            let mut h = tar::Header::new_gnu(); h.set_size(4); h.set_mode(0o755); h.set_cksum();
+            w.append_data(&mut h, "b/libllama.so.1.1.1", &b"ELF!"[..]).unwrap();
+            for (name, target) in [("b/libllama.so.1", "libllama.so.1.1.1"), ("b/libllama.so", "libllama.so.1"), ("b/evil", "../../etc/passwd"), ("b/abs", "/etc/passwd")] {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Symlink); h.set_size(0); h.set_mode(0o777);
+                w.append_link(&mut h, name, target).unwrap();
+            }
+            w.into_inner().unwrap().finish().unwrap();
+        }
+        let out = dir.join("out");
+        untar_gz(&archive_path, &out).unwrap();
+        let b = out.join("b");
+        assert!(std::fs::symlink_metadata(b.join("libllama.so")).unwrap().file_type().is_symlink(), "doit rester un lien");
+        assert_eq!(std::fs::read(b.join("libllama.so")).unwrap(), b"ELF!", "le lien doit mener au vrai fichier");
+        assert_eq!(std::fs::read(b.join("libllama.so.1")).unwrap(), b"ELF!");
+        assert!(std::fs::symlink_metadata(b.join("evil")).is_err() && std::fs::symlink_metadata(b.join("abs")).is_err(), "cibles dangereuses refusées");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn heal_libs_repairs_flattened_links_and_rejects_incomplete_archives() {
+        let dir = std::env::temp_dir().join(format!("coco-heal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("libx.so.1.2.3"), b"ELF!").unwrap();
+        std::fs::write(dir.join("libx.so.1"), b"").unwrap();
+        std::fs::write(dir.join("libx.so"), b"").unwrap();
+        heal_libs(&dir).unwrap();
+        assert_eq!(std::fs::read(dir.join("libx.so")).unwrap(), b"ELF!");
+        assert_eq!(std::fs::read(dir.join("libx.so.1")).unwrap(), b"ELF!");
+        std::fs::write(dir.join("liby.so.1"), b"").unwrap();
+        assert!(heal_libs(&dir).is_err(), "bibliothèque vide sans cible : erreur claire");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Test manuel sur une vraie archive : COCO_TEST_ARCHIVE=/chemin/llama.tar.gz COCO_TEST_OUT=/dossier cargo test --release real_archive -- --ignored
+    #[test]
+    #[ignore]
+    fn real_archive_extracts_with_working_links() {
+        let (Ok(a), Ok(o)) = (std::env::var("COCO_TEST_ARCHIVE"), std::env::var("COCO_TEST_OUT")) else { return };
+        untar_gz(Path::new(&a), Path::new(&o)).unwrap();
+        heal_libs(Path::new(&o)).unwrap();
     }
 }

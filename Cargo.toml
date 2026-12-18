@@ -1,6 +1,6 @@
 [package]
 name = "coconoyau"
-version = "2.9.23"
+version = "2.9.26"
 edition = "2021"
 description = "Chercher, verifier, telecharger et lancer des modeles d'IA en local"
 
@@ -21,6 +21,7 @@ half = "2"                              # nombres F16 / BF16
 zip = { version = "2", default-features = false, features = ["deflate"] } # décompression des archives .zip des moteurs
 tar = "0.4"                             # décompression des archives .tar.gz (moteurs Linux)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] } # gzip en Rust pur, aucune bibliotheque C
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] } # redimensionnement HD (1920x1080) et compression JPEG/PNG en Rust pur
 
 # Cette option est nécessaire sous Linux pour recevoir le contenu des demandes (protocole interne « coco »).
 [target.'cfg(target_os = "linux")'.dependencies]
