@@ -1,9 +1,9 @@
 {
-  "version": "2.9.23",
+  "version": "2.9.27",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Deux correctifs/nouveautés :\n1) Un fichier « embedding » (ex. une embedding négative) n'est plus proposé comme modèle principal à lancer : stable-diffusion.cpp échouait avec « cannot identify model family » quand ça arrivait. Il est maintenant classé comme une pièce d'un modèle (comme un LoRA ou un VAE).\n2) Mise à jour en un clic enfin disponible sous Linux : paquet pacman (mot de passe demandé par une fenêtre système) ou archive portable (aucun mot de passe). Avant, Linux ne proposait que d'ouvrir la page du projet.",
+  "notes": "Correctifs et nouveautés 2.9.27 : 1) Mises à jour réparées (compare Release GitHub + update.json, support Linux dans les Releases, workflow GitHub compatible SHA-256). 2) Vraie double compression Q2_K / Q3_K / Q4_K des modèles IA (même déjà quantifiés, 100 % lisible par llama.cpp et sd-cli) + reconstruction d'images CAS anti-halo. 3) Navigation libre entre conversations et « Nouveau chat » pendant qu'une génération est en cours.",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "07f7eb3a71a44caedcfa18d0d40edbaad3fa507ebb729ec00c0bbcbdef024b1b",
-  "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.23-1-x86_64.pkg.tar.zst",
+  "exe_sha256": "",
+  "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.27-1-x86_64.pkg.tar.zst",
   "linux_tar_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
 }

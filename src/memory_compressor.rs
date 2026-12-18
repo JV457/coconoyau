@@ -1,8 +1,11 @@
 //! Compression des poids et calcul "couche par couche".
 //!
 //! - Q4_0 (4 bits) : écrit un vrai GGUF, au format exact de ggml, lisible par llama.cpp.
-//! - Ternaire (2 bits, {-1, 0, +1} + échelle par bloc de 32) : format `.mcz` propre à
-//!   ce module. AUCUN moteur externe ne le lit, et il perd beaucoup de précision.
+//! - Q2_K (double quantification 2,625 bits/poids) : super-blocs de 256 poids avec
+//!   échelles et minima quantifiés en 4 bits + poids en 2 bits. Vrai GGUF ggml (type 10),
+//!   100 % lisible par llama.cpp et stable-diffusion.cpp.
+//! - Accepte F32, F16, BF16, mais aussi des modèles déjà quantifiés (Q8_0, et Q4_0 -> Q2_K).
+//! - Ternaire (`.mcz`) : conservé pour compatibilité des tests/anciens fichiers.
 //! - Les fichiers sont lus par petites fenêtres `memmap2` : chaque fenêtre est
 //!   libérée avant de passer à la suivante.
 
@@ -17,26 +20,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 pub const BLOCK: usize = 32;
-const Q4_BYTES: usize = 18; // f16 échelle + 16 octets (2 valeurs par octet)
-const T2_BYTES: usize = 10; // f16 échelle + 32 bits "positifs" + 32 bits "négatifs"
-/// Nombre de blocs convertis par fenêtre : 32 768 blocs = au plus 4 Mo de F32.
-const CHUNK_BLOCKS: usize = 32_768;
+pub const QK_K: usize = 256;
+const Q4_BYTES: usize = 18;  // f16 échelle + 16 octets (2 valeurs par octet)
+const Q8_BYTES: usize = 34;  // f16 échelle + 32 octets signés (i8)
+const Q2K_BYTES: usize = 84; // 16 octets scales/mins (4+4 bits) + 64 octets qs (2 bits) + f16 d + f16 dmin
+const T2_BYTES: usize = 10;  // f16 échelle + 32 bits "positifs" + 32 bits "négatifs"
+/// Nombre de super-blocs (256 valeurs) convertis par fenêtre : 4096 × 256 = 1 048 576 valeurs (~4 Mo en F32).
+const CHUNK_SUPER: usize = 4_096;
 const MHT_MAGIC: &[u8; 4] = b"MHT1";
 const ALIGN: u64 = 32;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Dtype { F32, F16, Bf16, Q4, Ternary, Other(u32) }
+pub enum Dtype { F32, F16, Bf16, Q4, Q8, Q2K, Ternary, Other(u32) }
 
 impl Dtype {
     fn from_ggml(t: u32) -> Dtype {
-        match t { 0 => Dtype::F32, 1 => Dtype::F16, 2 => Dtype::Q4, 30 => Dtype::Bf16, o => Dtype::Other(o) }
+        match t {
+            0 => Dtype::F32,
+            1 => Dtype::F16,
+            2 => Dtype::Q4,
+            8 => Dtype::Q8,
+            10 => Dtype::Q2K,
+            30 => Dtype::Bf16,
+            o => Dtype::Other(o),
+        }
     }
     /// (valeurs par bloc, octets par bloc)
-    fn layout(self) -> Option<(usize, usize)> {
+    pub fn layout(self) -> Option<(usize, usize)> {
         match self {
             Dtype::F32 => Some((1, 4)),
             Dtype::F16 | Dtype::Bf16 => Some((1, 2)),
             Dtype::Q4 => Some((BLOCK, Q4_BYTES)),
+            Dtype::Q8 => Some((BLOCK, Q8_BYTES)),
+            Dtype::Q2K => Some((QK_K, Q2K_BYTES)),
             Dtype::Ternary => Some((BLOCK, T2_BYTES)),
             Dtype::Other(_) => None,
         }
@@ -96,7 +112,87 @@ pub fn t2_encode(x: &[f32; BLOCK], out: &mut [u8]) {
 #[inline]
 fn scale_of(b: &[u8]) -> f32 { f16::from_le_bytes([b[0], b[1]]).to_f32() }
 
-/// Déquantifie UN bloc dans un petit tableau sur la pile (aucune allocation).
+/// Double quantification ggml `Q2_K` (type 10) : super-bloc de 256 poids en 84 octets (2,625 bits/poids).
+/// Niveau 1 : 16 sous-blocs de 16 poids quantifiés en 2 bits (valeurs 0..3) avec échelle + minimum.
+/// Niveau 2 : les 16 échelles et 16 minima sont eux-mêmes quantifiés en 4 bits (double quantification)
+///            avec une super-échelle `d` et un super-minimum `dmin` en f16.
+/// Disposition binaire strictement identique à `block_q2_K` de ggml / llama.cpp.
+pub fn q2k_encode(x: &[f32; QK_K], out: &mut [u8]) {
+    let mut sub_scales = [0.0f32; 16];
+    let mut sub_mins = [0.0f32; 16];
+    let (mut max_scale, mut max_min) = (0.0f32, 0.0f32);
+    for j in 0..16 {
+        let sb = &x[j * 16..(j + 1) * 16];
+        let mut mn = 0.0f32;
+        let mut mx = 0.0f32;
+        for &v in sb {
+            if v < mn { mn = v; }
+            if v > mx { mx = v; }
+        }
+        let ml = -mn; // >= 0
+        let sc = (mx - mn) / 3.0;
+        sub_scales[j] = sc;
+        sub_mins[j] = ml;
+        if sc > max_scale { max_scale = sc; }
+        if ml > max_min { max_min = ml; }
+    }
+    let d_f16 = f16::from_f32(max_scale / 15.0);
+    let dmin_f16 = f16::from_f32(max_min / 15.0);
+    let d = d_f16.to_f32();
+    let dmin = dmin_f16.to_f32();
+
+    out[..Q2K_BYTES].fill(0);
+    for j in 0..16 {
+        let ls = if d > 0.0 { ((sub_scales[j] / d).round() as i32).clamp(0, 15) as u8 } else { 0 };
+        let lm = if dmin > 0.0 { ((sub_mins[j] / dmin).round() as i32).clamp(0, 15) as u8 } else { 0 };
+        out[j] = (ls & 0x0F) | ((lm & 0x0F) << 4);
+        let dl = d * ls as f32;
+        let ml = dmin * lm as f32;
+        let chunk = j / 8;
+        let in_chunk = j % 8;
+        let shift = (in_chunk / 2) * 2;
+        let half_off = (in_chunk % 2) * 16;
+        let sb = &x[j * 16..(j + 1) * 16];
+        for l in 0..16 {
+            let qv = if dl > 0.0 { (((sb[l] + ml) / dl).round() as i32).clamp(0, 3) as u8 } else { 0 };
+            out[16 + chunk * 32 + half_off + l] |= qv << shift;
+        }
+    }
+    out[80..82].copy_from_slice(&d_f16.to_le_bytes());
+    out[82..84].copy_from_slice(&dmin_f16.to_le_bytes());
+}
+
+/// Déquantifie UN super-bloc `Q2_K` (84 octets -> 256 flottants), conforme à `dequantize_row_q2_K` de ggml.
+#[inline]
+pub fn decode_q2k(b: &[u8], out: &mut [f32; QK_K]) {
+    let d = f16::from_le_bytes([b[80], b[81]]).to_f32();
+    let dmin = f16::from_le_bytes([b[82], b[83]]).to_f32();
+    let mut is = 0usize;
+    let mut y = 0usize;
+    for chunk in 0..2 {
+        let q = &b[16 + chunk * 32..16 + (chunk + 1) * 32];
+        for shift in [0u8, 2, 4, 6] {
+            let sc = b[is];
+            is += 1;
+            let dl = d * (sc & 0x0F) as f32;
+            let ml = dmin * (sc >> 4) as f32;
+            for l in 0..16 {
+                out[y] = dl * ((q[l] >> shift) & 3) as f32 - ml;
+                y += 1;
+            }
+            let sc = b[is];
+            is += 1;
+            let dl = d * (sc & 0x0F) as f32;
+            let ml = dmin * (sc >> 4) as f32;
+            for l in 0..16 {
+                out[y] = dl * ((q[16 + l] >> shift) & 3) as f32 - ml;
+                y += 1;
+            }
+        }
+    }
+}
+
+/// Déquantifie UN bloc (32 valeurs) dans un petit tableau sur la pile (aucune allocation).
 #[inline]
 pub fn decode_block(dtype: Dtype, b: &[u8], out: &mut [f32; BLOCK]) {
     let d = scale_of(b);
@@ -104,6 +200,10 @@ pub fn decode_block(dtype: Dtype, b: &[u8], out: &mut [f32; BLOCK]) {
         for j in 0..BLOCK / 2 {
             out[j] = ((b[2 + j] & 15) as i32 - 8) as f32 * d;
             out[j + BLOCK / 2] = ((b[2 + j] >> 4) as i32 - 8) as f32 * d;
+        }
+    } else if dtype == Dtype::Q8 {
+        for j in 0..BLOCK {
+            out[j] = (b[2 + j] as i8) as f32 * d;
         }
     } else {
         let pos = u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
@@ -123,6 +223,34 @@ fn read_value(dtype: Dtype, b: &[u8], i: usize) -> f32 {
     }
 }
 
+/// Lit 32 valeurs flottantes depuis n'importe quel type source pris en charge (F32/F16/BF16/Q8/Q4).
+fn read_block32(dtype: Dtype, src: &[u8], out: &mut [f32; BLOCK]) {
+    match dtype {
+        Dtype::F32 | Dtype::F16 | Dtype::Bf16 => {
+            for (i, v) in out.iter_mut().enumerate() {
+                let x = read_value(dtype, src, i);
+                *v = if x.is_finite() { x } else { 0.0 };
+            }
+        }
+        Dtype::Q8 | Dtype::Q4 => {
+            decode_block(dtype, src, out);
+            for v in out.iter_mut() { if !v.is_finite() { *v = 0.0; } }
+        }
+        _ => out.fill(0.0),
+    }
+}
+
+/// Lit un super-bloc de 256 valeurs flottantes depuis n'importe quel type source pris en charge.
+fn read_super256(dtype: Dtype, src: &[u8], out: &mut [f32; QK_K]) {
+    let (per, sz) = dtype.layout().unwrap();
+    let step_bytes = (BLOCK / per) * sz;
+    for k in 0..(QK_K / BLOCK) {
+        let mut blk = [0.0f32; BLOCK];
+        read_block32(dtype, &src[k * step_bytes..(k + 1) * step_bytes], &mut blk);
+        out[k * BLOCK..(k + 1) * BLOCK].copy_from_slice(&blk);
+    }
+}
+
 // ───────────────────────── Calcul à la volée ─────────────────────────
 
 /// y = W · x. Les lignes sont réparties sur tous les cœurs (rayon). Un poids quantifié
@@ -133,7 +261,13 @@ pub fn matvec(dtype: Dtype, weights: &[u8], cols: usize, x: &[f32], y: &mut [f32
     let row_bytes = cols / per * size;
     if weights.len() != row_bytes * y.len() { return Err("Taille des poids incohérente.".into()); }
     y.par_iter_mut().zip(weights.par_chunks_exact(row_bytes)).for_each(|(out, row)| {
-        *out = if per == BLOCK {
+        *out = if per == QK_K {
+            let mut tmp = [0.0f32; QK_K];
+            row.chunks_exact(size).zip(x.chunks_exact(QK_K)).map(|(block, xs)| {
+                decode_q2k(block, &mut tmp);
+                tmp.iter().zip(xs).map(|(a, b)| a * b).sum::<f32>()
+            }).sum()
+        } else if per == BLOCK {
             let mut tmp = [0.0f32; BLOCK];
             row.chunks_exact(size).zip(x.chunks_exact(BLOCK)).map(|(block, xs)| {
                 decode_block(dtype, block, &mut tmp);
@@ -283,13 +417,37 @@ pub fn read_mcz(path: &Path) -> Result<Vec<Tensor>, String> {
 // ───────────────────────── Conversion ─────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Format { Q4, Ternary }
+pub enum Format { Q4, Q2K, Ternary }
 
-/// Seules les grandes matrices sont compressées ; les normes et positions restent intactes.
-fn quantizable(t: &Tensor) -> bool {
-    matches!(t.dtype, Dtype::F32 | Dtype::F16 | Dtype::Bf16)
-        && t.dims.len() == 2 && t.dims[0].is_multiple_of(BLOCK as u64)
-        && t.name.ends_with(".weight") && !t.name.contains("norm") && !t.name.contains("pos")
+impl Format {
+    fn out_block(self) -> (usize, usize) {
+        match self {
+            Format::Q4 => (BLOCK, Q4_BYTES),
+            Format::Q2K => (QK_K, Q2K_BYTES),
+            Format::Ternary => (BLOCK, T2_BYTES),
+        }
+    }
+    fn is_gguf(self) -> bool { matches!(self, Format::Q4 | Format::Q2K) }
+}
+
+/// Seules les grandes matrices sont compressées ; les normes, positions et couches critiques
+/// (en Q2_K, `output.weight` et `token_embd.weight` restent à leur précision d'origine pour
+/// préserver la compréhension du modèle) sont laissées intactes.
+fn quantizable(t: &Tensor, format: Format) -> bool {
+    let src_ok = match format {
+        Format::Q4 => matches!(t.dtype, Dtype::F32 | Dtype::F16 | Dtype::Bf16 | Dtype::Q8),
+        Format::Q2K => matches!(t.dtype, Dtype::F32 | Dtype::F16 | Dtype::Bf16 | Dtype::Q8 | Dtype::Q4),
+        Format::Ternary => matches!(t.dtype, Dtype::F32 | Dtype::F16 | Dtype::Bf16 | Dtype::Q8),
+    };
+    let (out_per, _) = format.out_block();
+    let keep_precise = format == Format::Q2K && (t.name == "output.weight" || t.name == "token_embd.weight");
+    src_ok
+        && t.dims.len() == 2
+        && t.dims[0].is_multiple_of(out_per as u64)
+        && t.name.ends_with(".weight")
+        && !t.name.contains("norm")
+        && !t.name.contains("pos")
+        && !keep_precise
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -324,22 +482,24 @@ fn put_string(out: &mut Vec<u8>, s: &str) {
 /// Prépare la conversion (tailles connues d'avance, pour vérifier le disque).
 pub fn plan(source: &Path, format: Format) -> Result<Plan, String> {
     let gguf = read_gguf(source)?;
-    if !gguf.tensors.iter().any(quantizable) {
-        return Err("Aucun poids F32/F16/BF16 à compresser : ce fichier est sans doute déjà quantifié. Prends la version F16 du modèle.".into());
+    if !gguf.tensors.iter().any(|t| quantizable(t, format)) {
+        return Err("Aucun poids compatible à compresser en mode Rust pur (F32/F16/BF16/Q8_0/Q4_0). Installe le moteur llama.cpp dans Réglages → Fichiers et moteurs pour re-quantifier n'importe quel format (Q4_K_M, Q6_K, etc.).".into());
     }
     let stem = source.file_stem().and_then(|s| s.to_str()).ok_or("Nom de fichier invalide.")?;
     if stem.contains("-of-") { return Err("Les modèles en plusieurs parties ne sont pas pris en charge ici.".into()); }
     let output = source.with_file_name(match format {
         Format::Q4 => format!("{stem}-MH-Q4_0.gguf"),
+        Format::Q2K => format!("{stem}-CN-Q2_K.gguf"),
         Format::Ternary => format!("{stem}-MH-T2.mcz"),
     });
-    let align = if format == Format::Q4 { gguf.alignment } else { ALIGN };
+    let align = if format.is_gguf() { gguf.alignment } else { ALIGN };
+    let (out_per, out_sz) = format.out_block();
     let mut slots = Vec::new();
     let mut relative = 0u64;
     for t in &gguf.tensors {
-        let q = quantizable(t);
+        let q = quantizable(t, format);
         let bytes = if q {
-            t.values() / BLOCK as u64 * if format == Format::Q4 { Q4_BYTES } else { T2_BYTES } as u64
+            t.values() / out_per as u64 * out_sz as u64
         } else { t.bytes };
         slots.push((q, relative, bytes));
         relative += round_up(bytes, align);
@@ -347,19 +507,24 @@ pub fn plan(source: &Path, format: Format) -> Result<Plan, String> {
     // L'en-tête a une taille fixe : on le construit deux fois quand les positions sont absolues.
     let build = |data_start: u64| {
         let mut h = Vec::new();
-        if format == Format::Q4 {
+        if format.is_gguf() {
+            let (ftype_code, tensor_code) = match format {
+                Format::Q4 => (2u32, 2u32),
+                Format::Q2K => (10u32, 10u32),
+                Format::Ternary => unreachable!(),
+            };
             h.extend(b"GGUF");
             h.extend(gguf.version.to_le_bytes());
             h.extend((gguf.tensors.len() as u64).to_le_bytes());
             h.extend(gguf.kv_count.to_le_bytes());
             let mut kv = gguf.kv.clone();
-            if let Some(at) = gguf.file_type_at { kv[at..at + 4].copy_from_slice(&2u32.to_le_bytes()); }
+            if let Some(at) = gguf.file_type_at { kv[at..at + 4].copy_from_slice(&ftype_code.to_le_bytes()); }
             h.extend(kv);
             for (t, slot) in gguf.tensors.iter().zip(&slots) {
                 put_string(&mut h, &t.name);
                 h.extend((t.dims.len() as u32).to_le_bytes());
                 for d in &t.dims { h.extend(d.to_le_bytes()); }
-                let code = if slot.0 { 2 } else { ggml_code(t.dtype) };
+                let code = if slot.0 { tensor_code } else { ggml_code(t.dtype) };
                 h.extend(code.to_le_bytes());
                 h.extend(slot.1.to_le_bytes());
             }
@@ -387,7 +552,16 @@ pub fn plan(source: &Path, format: Format) -> Result<Plan, String> {
 }
 
 fn ggml_code(d: Dtype) -> u32 {
-    match d { Dtype::F32 => 0, Dtype::F16 => 1, Dtype::Q4 => 2, Dtype::Bf16 => 30, Dtype::Other(o) => o, Dtype::Ternary => u32::MAX }
+    match d {
+        Dtype::F32 => 0,
+        Dtype::F16 => 1,
+        Dtype::Q4 => 2,
+        Dtype::Q8 => 8,
+        Dtype::Q2K => 10,
+        Dtype::Bf16 => 30,
+        Dtype::Other(o) => o,
+        Dtype::Ternary => u32::MAX,
+    }
 }
 
 /// Convertit en streaming : au plus ~4 Mo de source en mémoire à la fois.
@@ -403,28 +577,42 @@ pub fn convert(plan: &Plan, cancel: &AtomicBool, mut progress: impl FnMut(u64, u
         out.write_all(&plan.header).map_err(io)?;
         let total: u64 = plan.gguf.tensors.iter().map(|t| t.bytes).sum();
         let (mut done, mut signal, mut noise) = (0u64, 0.0f64, 0.0f64);
-        let align = if plan.format == Format::Q4 { plan.gguf.alignment } else { ALIGN };
+        let align = if plan.format.is_gguf() { plan.gguf.alignment } else { ALIGN };
+        let (out_per, out_sz) = plan.format.out_block();
         for (t, &(compress, _, out_bytes)) in plan.gguf.tensors.iter().zip(&plan.slots) {
-            let value_size = if t.dtype == Dtype::F32 { 4 } else { 2 };
-            let step = if compress { (CHUNK_BLOCKS * BLOCK * value_size) as u64 } else { 4 << 20 };
+            let in_unit_bytes = if compress {
+                let (in_per, in_sz) = t.dtype.layout().ok_or("Type source non pris en charge.")?;
+                (out_per / in_per) * in_sz
+            } else { 1 };
+            let step = if compress {
+                let units = if out_per == QK_K { CHUNK_SUPER } else { CHUNK_SUPER * 8 };
+                (units * in_unit_bytes) as u64
+            } else { 4 << 20 };
             let mut at = 0;
             while at < t.bytes {
                 if cancel.load(Ordering::Relaxed) { return Err("Compression annulée.".to_string()); }
                 let len = step.min(t.bytes - at);
                 let map = window(&source, t.offset + at, len)?;
                 if compress {
-                    let size = if plan.format == Format::Q4 { Q4_BYTES } else { T2_BYTES };
-                    let dtype = if plan.format == Format::Q4 { Dtype::Q4 } else { Dtype::Ternary };
-                    let mut packed = vec![0u8; map.len() / (BLOCK * value_size) * size];
-                    let (s, n) = packed.par_chunks_mut(size).zip(map.par_chunks_exact(BLOCK * value_size)).map(|(dst, src)| {
-                        let x: [f32; BLOCK] = std::array::from_fn(|i| {
-                            let v = read_value(t.dtype, src, i);
-                            if v.is_finite() { v } else { 0.0 }
-                        });
-                        if dtype == Dtype::Q4 { q4_encode(&x, dst) } else { t2_encode(&x, dst) }
-                        let mut back = [0.0f32; BLOCK];
-                        decode_block(dtype, dst, &mut back);
-                        x.iter().zip(back).fold((0.0f64, 0.0f64), |(s, n), (&a, b)| (s + (a as f64).powi(2), n + ((a - b) as f64).powi(2)))
+                    let count = map.len() / in_unit_bytes;
+                    let mut packed = vec![0u8; count * out_sz];
+                    let (s, n) = packed.par_chunks_mut(out_sz).zip(map.par_chunks_exact(in_unit_bytes)).map(|(dst, src)| {
+                        if plan.format == Format::Q2K {
+                            let mut x = [0.0f32; QK_K];
+                            read_super256(t.dtype, src, &mut x);
+                            q2k_encode(&x, dst);
+                            let mut back = [0.0f32; QK_K];
+                            decode_q2k(dst, &mut back);
+                            x.iter().zip(back).fold((0.0f64, 0.0f64), |(s, n), (&a, b)| (s + (a as f64).powi(2), n + ((a - b) as f64).powi(2)))
+                        } else {
+                            let dtype = if plan.format == Format::Q4 { Dtype::Q4 } else { Dtype::Ternary };
+                            let mut x = [0.0f32; BLOCK];
+                            read_block32(t.dtype, src, &mut x);
+                            if dtype == Dtype::Q4 { q4_encode(&x, dst) } else { t2_encode(&x, dst) }
+                            let mut back = [0.0f32; BLOCK];
+                            decode_block(dtype, dst, &mut back);
+                            x.iter().zip(back).fold((0.0f64, 0.0f64), |(s, n), (&a, b)| (s + (a as f64).powi(2), n + ((a - b) as f64).powi(2)))
+                        }
                     }).reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
                     signal += s;
                     noise += n;
@@ -488,7 +676,7 @@ pub fn stream_layers(path: &Path, cancel: &AtomicBool, mut progress: impl FnMut(
     let usable: Vec<&Tensor> = tensors.iter()
         .filter(|t| t.dims.len() == 2 && t.dtype.layout().is_some_and(|(per, _)| t.dims[0] % per as u64 == 0))
         .collect();
-    if usable.is_empty() { return Err("Aucune matrice lisible par ce test (formats : F32, F16, BF16, Q4_0, ternaire).".into()); }
+    if usable.is_empty() { return Err("Aucune matrice lisible par ce test (formats : F32, F16, BF16, Q8_0, Q4_0, Q2_K, ternaire).".into()); }
     let total: u64 = usable.iter().map(|t| t.bytes).sum();
     let file = File::open(path).map_err(|e| e.to_string())?;
     let start = Instant::now();
@@ -583,19 +771,55 @@ mod tests {
         assert!(matvec(Dtype::Q4, &[0; 3], 32, &[0.0; 32], &mut [0.0]).is_err());
     }
 
-    /// Petit GGUF F32 : une métadonnée file_type, une matrice et un vecteur de norme.
+    /// Petit GGUF F32 : une métadonnée file_type, une matrice (largeur 256) et un vecteur de norme.
     fn tiny_gguf(path: &Path) {
         let mut h = b"GGUF".to_vec();
         h.extend(3u32.to_le_bytes()); h.extend(2u64.to_le_bytes()); h.extend(1u64.to_le_bytes());
         put_string(&mut h, "general.file_type"); h.extend(4u32.to_le_bytes()); h.extend(0u32.to_le_bytes());
-        for (name, dims, off) in [("blk.0.ffn_up.weight", vec![64u64, 1000], 0u64), ("blk.0.attn_norm.weight", vec![64], 256_000)] {
+        for (name, dims, off) in [("blk.0.ffn_up.weight", vec![256u64, 250], 0u64), ("blk.0.attn_norm.weight", vec![256], 256_000)] {
             put_string(&mut h, name); h.extend((dims.len() as u32).to_le_bytes());
             for d in dims { h.extend(d.to_le_bytes()); }
             h.extend(0u32.to_le_bytes()); h.extend(off.to_le_bytes());
         }
         h.resize(round_up(h.len() as u64, 32) as usize, 0);
-        for v in noise(64 * 1000 + 64, 5) { h.extend(v.to_le_bytes()); }
+        for v in noise(256 * 250 + 256, 5) { h.extend(v.to_le_bytes()); }
         fs::write(path, h).unwrap();
+    }
+
+    #[test]
+    fn q2k_double_quant_roundtrip_and_matvec() {
+        let data = noise(QK_K * 64, 19);
+        let (mut sig, mut err) = (0.0f32, 0.0f32);
+        let mut packed = vec![0u8; 64 * Q2K_BYTES];
+        for (blk, dst) in data.chunks_exact(QK_K).zip(packed.chunks_exact_mut(Q2K_BYTES)) {
+            let x: [f32; QK_K] = blk.try_into().unwrap();
+            q2k_encode(&x, dst);
+            let mut back = [0.0f32; QK_K];
+            decode_q2k(dst, &mut back);
+            for (a, b) in x.iter().zip(back) { sig += a * a; err += (a - b) * (a - b); }
+        }
+        let rel = (err / sig).sqrt();
+        assert!(rel < 0.35, "erreur Q2_K trop grande : {rel}");
+
+        // matvec Q2_K identique à la décompression complète
+        let (cols, rows) = (QK_K * 2, 5);
+        let w = noise(cols * rows, 23);
+        let x = noise(cols, 29);
+        let mut q2 = vec![0u8; cols / QK_K * rows * Q2K_BYTES];
+        let mut dense = Vec::new();
+        for (b, dst) in w.chunks_exact(QK_K).zip(q2.chunks_exact_mut(Q2K_BYTES)) {
+            let arr: [f32; QK_K] = b.try_into().unwrap();
+            q2k_encode(&arr, dst);
+            let mut dec = [0.0f32; QK_K];
+            decode_q2k(dst, &mut dec);
+            dense.extend(dec);
+        }
+        let mut y = vec![0.0; rows];
+        matvec(Dtype::Q2K, &q2, cols, &x, &mut y).unwrap();
+        for (r, got) in y.iter().enumerate() {
+            let want: f32 = (0..cols).map(|c| dense[r * cols + c] * x[c]).sum();
+            assert!((got - want).abs() < 1e-4);
+        }
     }
 
     #[test]
@@ -605,7 +829,7 @@ mod tests {
         let src = dir.join("tiny-f32.gguf");
         tiny_gguf(&src);
         let flag = AtomicBool::new(false);
-        for (format, ratio) in [(Format::Q4, 7.0), (Format::Ternary, 12.0)] {
+        for (format, ratio) in [(Format::Q4, 6.5), (Format::Q2K, 10.5), (Format::Ternary, 11.0)] {
             let p = plan(&src, format).unwrap();
             let r = convert(&p, &flag, |_, _, _| {}).unwrap();
             assert_eq!((r.converted, r.kept), (1, 1));
@@ -616,11 +840,18 @@ mod tests {
         }
         let q = read_gguf(&dir.join("tiny-f32-MH-Q4_0.gguf")).unwrap();
         assert_eq!((q.tensors[0].dtype, q.tensors[1].dtype), (Dtype::Q4, Dtype::F32));
-        assert!(plan(&dir.join("tiny-f32-MH-Q4_0.gguf"), Format::Q4).is_err(), "déjà quantifié");
+        // Q4_0 -> Q2_K (double compression sur un modèle déjà quantifié !)
+        let p2 = plan(&dir.join("tiny-f32-MH-Q4_0.gguf"), Format::Q2K).unwrap();
+        let r2 = convert(&p2, &flag, |_, _, _| {}).unwrap();
+        assert_eq!(r2.converted, 1);
+        assert!(r2.output_bytes < r2.input_bytes);
+        let q2 = read_gguf(&p2.output).unwrap();
+        assert_eq!((q2.tensors[0].dtype, q2.tensors[1].dtype), (Dtype::Q2K, Dtype::F32));
+        assert!(plan(&dir.join("tiny-f32-MH-Q4_0.gguf"), Format::Q4).is_err(), "déjà en Q4_0");
         // Annulation : aucun fichier partiel ne reste.
         fs::remove_file(dir.join("tiny-f32-MH-Q4_0.gguf")).unwrap();
         assert!(convert(&plan(&src, Format::Q4).unwrap(), &AtomicBool::new(true), |_, _, _| {}).is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
         fs::remove_dir_all(dir).unwrap();
     }
 

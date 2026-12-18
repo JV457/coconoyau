@@ -59,6 +59,16 @@ pub fn sd_ram_flags(help: &str, ram: Ram, model: &str) -> Vec<String> {
     f
 }
 
+/// Modèles qui comprennent une passe unique (CFG 1.0) sans perdre la cohérence du prompt :
+/// modèles Flow/DiT (Qwen Image, Flux, Z-Image, SD3) et variantes distillées (Turbo, Lightning, LCM, Hyper).
+/// Les modèles UNet classiques (SD 1.5 / SDXL standard) ont besoin d'un CFG > 1 pour suivre la description.
+pub fn supports_single_pass_cfg(model: &str) -> bool {
+    if compat::image_family(model) == Family::Heavy { return true; }
+    let low = model.to_ascii_lowercase();
+    ["turbo", "lightning", "lcm", "hyper", "schnell", "distill", "z-image", "z_image"]
+        .iter().any(|k| low.contains(k))
+}
+
 /// Options d'accélération et d'optimisation pour `sd-cli` (compression simple ou double).
 pub fn sd_speed_flags(help: &str, model: &str, gen_w: u32, gen_h: u32, compression: Compression) -> Vec<String> {
     let mut f = Vec::new();
@@ -75,9 +85,11 @@ pub fn sd_speed_flags(help: &str, model: &str, gen_w: u32, gen_h: u32, compressi
             f.extend(strings(&["--cache-mode", "ucache"]));
         }
     }
-    // En double compression : une seule passe par étape (CFG = 1.0) -> 2× plus rapide.
+    // En double compression : passe unique (CFG = 1.0 -> 2× plus rapide) pour Flow/DiT/Turbo ;
+    // CFG modéré (4.5) pour SD 1.5 / SDXL classique afin de garder une excellente fidélité au prompt.
     if compression == Compression::Double && help.contains("--cfg-scale") {
-        f.extend(strings(&["--cfg-scale", "1.0"]));
+        let cfg = if supports_single_pass_cfg(model) { "1.0" } else { "4.5" };
+        f.extend(strings(&["--cfg-scale", cfg]));
     }
     // Sur les grandes images, des tuiles VAE plus larges (512×512, recouvrement réduit) évitent de recalculer 3× les bords.
     if (gen_w > 512 || gen_h > 512) && help.contains("--vae-tiling") {
@@ -348,17 +360,20 @@ impl Runner {
             "--steps".into(), req.steps.to_string(),
             "-t".into(), threads.to_string(),
         ]);
-        // En double compression, CFG = 1.0 (1 passe au lieu de 2) : pas de prompt négatif envoyé.
-        if req.compression != Compression::Double && !req.negative.is_empty() {
+        // En double compression, CFG = 1.0 (1 passe) uniquement pour les modèles compatibles (Flow/DiT/Turbo) :
+        // dans ce cas le prompt négatif est ignoré ; pour SD 1.5 / SDXL classique on le conserve.
+        let model_str = model.display().to_string();
+        let single_pass = req.compression == Compression::Double && supports_single_pass_cfg(&model_str);
+        if !single_pass && !req.negative.is_empty() {
             args.extend(["--negative-prompt".into(), req.negative.to_string()]);
         }
         if let Some(seed) = req.seed { args.extend(["-s".into(), seed.to_string()]); }
-        let mut extra = if ram == Ram::Normal { Vec::new() } else { sd_ram_flags(&help, ram, &model.display().to_string()) };
+        let mut extra = if ram == Ram::Normal { Vec::new() } else { sd_ram_flags(&help, ram, &model_str) };
         // Sur une petite image générée (<= 512×512), --vae-tiling découpe inutilement en 6 tuiles (~6× plus lent).
         if gen_w <= 512 && gen_h <= 512 {
             extra.retain(|f| f != "--vae-tiling");
         }
-        let speed = sd_speed_flags(&help, &model.display().to_string(), gen_w, gen_h, req.compression);
+        let speed = sd_speed_flags(&help, &model_str, gen_w, gen_h, req.compression);
         extra.extend(speed);
         args.extend(extra.clone());
         let mut opts_desc = extra.join(" ");
@@ -630,6 +645,9 @@ mod tests {
         assert!(s.contains("--cache-mode easycache") && !s.contains("--cfg-scale") && s.contains("--vae-tile-size 512x512"));
         let d = sd_speed_flags(help, "qwen-image.gguf", 512, 288, Compression::Double).join(" ");
         assert!(d.contains("--cache-mode easycache") && d.contains("--cache-option threshold=0.25") && d.contains("--cfg-scale 1.0") && !d.contains("--vae-tile-size"));
+        // Un SDXL classique garde un CFG modéré (4.5) au lieu de 1.0 pour préserver la compréhension du prompt.
+        let sdxl = sd_speed_flags(help, "lustify_v20_sdxl.gguf", 512, 288, Compression::Double).join(" ");
+        assert!(sdxl.contains("--cache-mode ucache") && sdxl.contains("--cfg-scale 4.5"));
     }
 
     #[test]

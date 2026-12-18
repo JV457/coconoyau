@@ -79,7 +79,10 @@ struct Manifest {
 enum LinuxInstall { Pacman, Portable }
 
 fn install_mode_from_path(p: &Path) -> LinuxInstall {
-    if p.starts_with("/usr/") { LinuxInstall::Pacman } else { LinuxInstall::Portable }
+    // Seul /usr/bin/ appartient au paquet pacman. /usr/local/bin/ (installation manuelle)
+    // ou un dossier personnel sont traités comme une installation portable pour éviter de
+    // mettre à jour /usr/bin/coconoyau puis de relancer l'ancien /usr/local/bin/coconoyau.
+    if p.starts_with("/usr/bin/") { LinuxInstall::Pacman } else { LinuxInstall::Portable }
 }
 
 fn linux_install() -> LinuxInstall {
@@ -145,17 +148,48 @@ pub fn safe_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")
 }
 
-fn from_release(r: Release) -> Info {
-    let installer = r.assets.iter()
+fn pick_release_asset(assets: &[Asset]) -> String {
+    if cfg!(target_os = "linux") {
+        let want_pkg = linux_install() == LinuxInstall::Pacman;
+        let pick = |pred: fn(&str) -> bool| {
+            assets.iter()
+                .find(|a| pred(&a.name.to_lowercase()))
+                .map(|a| a.browser_download_url.clone())
+        };
+        let url = if want_pkg {
+            pick(|n| n.ends_with(".pkg.tar.zst"))
+        } else {
+            pick(|n| n.contains("linux") && n.ends_with(".tar.gz"))
+                .or_else(|| pick(|n| n.ends_with(".tar.gz")))
+        }.unwrap_or_default();
+        return if safe_url(&url) { url } else { String::new() };
+    }
+    let installer = assets.iter()
         .find(|a| { let n = a.name.to_lowercase(); n.contains("install") && n.ends_with(".exe") })
         .map(|a| a.browser_download_url.clone()).unwrap_or_default();
+    if safe_url(&installer) { installer } else { String::new() }
+}
+
+fn from_release(r: Release) -> Info {
     Info {
         current: CURRENT.into(), available: is_newer(&r.tag_name, CURRENT),
         latest: r.tag_name.trim_start_matches(['v', 'V']).into(),
         notes: r.body.unwrap_or_default().chars().take(1200).collect(),
-        url: if safe_url(&installer) { installer } else { String::new() }, page: r.html_url,
+        url: pick_release_asset(&r.assets), page: r.html_url,
         rebuild: false, build: String::new(),
     }
+}
+
+/// Entre une Release GitHub et `update.json`, choisit la version la plus récente.
+/// À version égale, préfère la source qui fournit un vrai lien de téléchargement pour cet OS
+/// (ou celle qui signale une révision). Ainsi, une vieille Release mal taguée (ex. `v1.9.23`)
+/// ne masque jamais un `update.json` plus récent.
+fn pick_best(a: Info, b: Info) -> Info {
+    if is_newer(&b.latest, &a.latest) { return b; }
+    if is_newer(&a.latest, &b.latest) { return a; }
+    if a.url.is_empty() && !b.url.is_empty() { return b; }
+    if !a.available && b.available { return b; }
+    a
 }
 
 fn from_manifest(m: Manifest) -> Info {
@@ -205,19 +239,26 @@ pub fn check(hf: &Hf, source: &str) -> Result<Option<Info>, String> {
     let source = source.as_str();
     if source.is_empty() { return Ok(None); }
     if is_repo(source) {
-        // 1) la dernière « release » GitHub ; 2) à défaut (aucune release, dépôt sans release), le fichier update.json du dépôt.
+        // On interroge BOTH la dernière « Release » GitHub ET le fichier update.json de main,
+        // puis on garde la version la plus récente. Une ancienne release (ex. v1.9.23) ne bloque
+        // plus jamais la détection d'une version plus récente publiée dans update.json.
         let release = hf.get(&format!("{}/repos/{source}/releases/latest", github_api()), None)
             .map_err(|e| format!("Vérification impossible : {e}"))
-            .and_then(|mut res| res.body_mut().read_json::<Release>().map_err(|e| format!("Réponse illisible : {e}")));
-        return match release {
-            Ok(r) => Ok(Some(from_release(r))),
-            Err(first) => {
+            .and_then(|mut res| res.body_mut().read_json::<Release>().map_err(|e| format!("Réponse illisible : {e}")))
+            .map(from_release);
+        let manifest = hf.get(&manifest_url(source), None)
+            .map_err(|e| format!("Vérification impossible : {e}"))
+            .and_then(|mut res| res.body_mut().read_json::<Manifest>().map_err(|e| format!("Fichier de version illisible : {e}")))
+            .map(from_manifest);
+        return match (release, manifest) {
+            (Ok(r), Ok(m)) => Ok(Some(pick_best(r, m))),
+            (Ok(r), Err(_)) => Ok(Some(r)),
+            (Err(_), Ok(m)) => Ok(Some(m)),
+            (Err(first), Err(_)) => {
                 let first = if first.contains("404") {
                     format!("Aucune version trouvée pour {source} : GitHub répond « introuvable ». Le dépôt est probablement encore privé : passe-le en public (GitHub → Settings → Danger Zone → Change visibility), ou vérifie le nom dans Réglages.")
                 } else { first };
-                let mut res = hf.get(&manifest_url(source), None).map_err(|_| first.clone())?;
-                let m: Manifest = res.body_mut().read_json().map_err(|_| first)?;
-                Ok(Some(from_manifest(m)))
+                Err(first)
             }
         };
     }
@@ -444,11 +485,30 @@ mod tests {
 
     #[test]
     fn install_mode_is_guessed_from_the_executable_path() {
-        // /usr/… : le paquet pacman (fichiers à root, mise à jour via pkexec).
+        // /usr/bin/… : le paquet pacman (fichiers à root, mise à jour via pkexec).
         assert_eq!(install_mode_from_path(Path::new("/usr/bin/coconoyau")), LinuxInstall::Pacman);
-        // N'importe où ailleurs : une archive extraite à la main, dans un dossier personnel.
+        // /usr/local/bin/ ou dossier personnel : installation manuelle/portable.
+        assert_eq!(install_mode_from_path(Path::new("/usr/local/bin/coconoyau")), LinuxInstall::Portable);
         assert_eq!(install_mode_from_path(Path::new("/home/florient/CocoNoyau-app/coconoyau")), LinuxInstall::Portable);
         assert_eq!(install_mode_from_path(Path::new("/opt/coconoyau/coconoyau")), LinuxInstall::Portable);
+    }
+
+    #[test]
+    fn newer_manifest_beats_stale_github_release() {
+        let old_release = Info {
+            current: "2.9.25".into(), latest: "1.9.23".into(), available: false,
+            notes: String::new(), url: String::new(), page: "https://github.com/a/b/releases/v1.9.23".into(),
+            rebuild: false, build: String::new(),
+        };
+        let fresh_manifest = Info {
+            current: "2.9.25".into(), latest: "2.9.27".into(), available: true,
+            notes: "Nouveautés".into(), url: "https://example.com/coconoyau.tar.gz".into(),
+            page: "https://github.com/a/b".into(), rebuild: false, build: String::new(),
+        };
+        let best = pick_best(old_release, fresh_manifest);
+        assert_eq!(best.latest, "2.9.27");
+        assert!(best.available);
+        assert_eq!(best.url, "https://example.com/coconoyau.tar.gz");
     }
 
     // Ce binaire de test tourne forcément depuis un dossier de build (jamais /usr/), donc from_manifest()
@@ -508,12 +568,18 @@ mod tests {
             assets: vec![
                 Asset { name: "CocoNoyau.zip".into(), browser_download_url: "https://x/CocoNoyau.zip".into() },
                 Asset { name: "CocoNoyau-Installer.exe".into(), browser_download_url: "https://x/CocoNoyau-Installer.exe".into() },
+                Asset { name: "CocoNoyau-Linux-x86_64.tar.gz".into(), browser_download_url: "https://x/CocoNoyau-Linux-x86_64.tar.gz".into() },
+                Asset { name: "coconoyau-99.0.0-1-x86_64.pkg.tar.zst".into(), browser_download_url: "https://x/coconoyau-99.0.0-1-x86_64.pkg.tar.zst".into() },
             ],
         };
         let i = from_release(r);
         assert!(i.available);
         assert_eq!(i.latest, "99.0.0");
-        assert_eq!(i.url, "https://x/CocoNoyau-Installer.exe");
+        if cfg!(target_os = "linux") {
+            assert_eq!(i.url, "https://x/CocoNoyau-Linux-x86_64.tar.gz");
+        } else {
+            assert_eq!(i.url, "https://x/CocoNoyau-Installer.exe");
+        }
         let m = from_manifest(Manifest { version: "0.0.1".into(), url: "http://evil.fr/a.exe".into(), notes: String::new(), page: String::new(), exe_sha256: String::new(), linux_pkg_url: String::new(), linux_tar_url: String::new() });
         assert!(!m.available && m.url.is_empty());
     }

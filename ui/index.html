@@ -25,6 +25,7 @@ aside>button,.chatline button{background:none;border-color:transparent;text-alig
 aside>button:hover,.chatline:hover,.chatline.on{background:var(--soft)}aside>button.on{background:var(--soft)}
 #chats{flex:1;overflow:auto;margin-top:8px;min-height:60px}
 .chatline{display:flex;align-items:center;border-radius:var(--r2)}
+.chatline.running{border:1px solid var(--link)}
 .chatline button:first-child{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chatline button:hover{background:none}.chatline button+button{visibility:hidden;color:var(--mut);padding:6px 10px}.chatline:hover button+button{visibility:visible}
 #monitor{background:var(--card);border-radius:18px;padding:11px 13px;font-size:12.5px;overflow-wrap:anywhere;min-width:0}#monitor>div{min-width:0}
@@ -274,6 +275,7 @@ body.calm *{animation:none!important;transition:none!important}
   <div class="hide" id="edetails"><div class="mut" id="eopts"></div><button id="elog">Journal</button><pre class="hide" id="log"></pre></div>
  </div>
  <div id="composerbox">
+  <div class="dock hide" id="runbar"><div class="row"><div class="grow" id="runbarmsg"></div><button class="go" id="runbargo" type="button">↩ Revenir</button><button class="del" id="runbarstop" type="button">■ Arrêter</button></div></div>
   <div class="mut" id="chatinfo" style="padding:0 8px 4px"></div>
   <div class="composer" id="composer">
    <div id="slash" class="hide"></div>
@@ -389,20 +391,47 @@ function saveChats(){
 function ensureChat(firstText){
  if(!chat){chat={id:Date.now(),title:firstText.replace(/\s+/g,' ').slice(0,48),messages:[]};chats.unshift(chat);saveChats()}
  return chat}
+function activeChat(){
+ if(loading?.chat)return loading.chat;
+ if(waiting&&replyChat)return replyChat;
+ if(imgJob?.chat)return imgJob.chat;
+ return null}
+function liveNodesFor(c){
+ if(!c)return[];
+ if(loading?.chat===c&&loading.nodes)return loading.nodes;
+ if(waiting&&replyChat===c)return[bubble,waitCard?.node].filter(Boolean);
+ if(imgJob?.chat===c&&imgJob.card)return[imgJob.card];
+ return[]}
+function syncRunBanner(){
+ const ac=activeChat(),bar=$('#runbar');if(!bar)return;
+ const show=!!ac&&chat!==ac;
+ bar.classList.toggle('hide',!show);
+ if(show)$('#runbarmsg').textContent='⏳ Génération en cours dans « '+(ac.title||'Conversation')+' »'}
 function drawChats(){
+ const ac=activeChat();
  $('#chats').replaceChildren(...chats.map(c=>{
-  const line=el('div',null,'chatline'+(chat&&chat.id===c.id?' on':'')),open_=el('button',c.title||'Conversation'),del=el('button','✕');
+  const isRun=ac&&ac.id===c.id;
+  const line=el('div',null,'chatline'+(chat&&chat.id===c.id?' on':'')+(isRun?' running':'')),open_=el('button',(isRun?'⏳ ':'')+(c.title||'Conversation')),del=el('button','✕');
   open_.type=del.type='button';del.title='Supprimer la conversation';
   open_.onclick=()=>openChat(c);
-  del.onclick=async()=>{if(busy()&&chat===c)return say('Arrête d\'abord la réponse en cours.');if(!await ask('Supprimer cette conversation ?'))return;chats=chats.filter(x=>x!==c);if(chat===c)openChat(null);saveChats()};
+  del.onclick=async()=>{if(activeChat()===c)return say('Arrête d\'abord la génération en cours dans cette conversation.');if(!await ask('Supprimer cette conversation ?'))return;chats=chats.filter(x=>x!==c);if(chat===c)openChat(null);saveChats()};
   line.append(open_,del);return line}))}
 function openChat(c){
- if(busy()){say('Attends la fin du travail en cours, ou arrête-le.');return false}
+ // Cliquer sur la conversation déjà affichée (ex. pour y revenir depuis Images/Réglages)
+ // repasse directement sur l'onglet Chat sans rien effacer ni bloquer.
+ if(c&&chat===c){drawChats();syncRunBanner();tab('chat');toBottom();return true}
+ // Détache les éléments de génération en direct sans les détruire : ils continuent à se mettre à jour
+ // en arrière-plan et se ré-affichent aussitôt si on revient sur la conversation en cours.
+ for(const n of liveNodesFor(chat))if(n&&n.parentNode)n.remove();
  chat=c;$('#msgs').replaceChildren();$('#chatinfo').textContent='';files=[];drawFiles();
  for(const m of c?.messages||[])$('#msgs').append(messageNode(m));
- $('#empty').classList.toggle('hide',!!c?.messages.length);
- drawChats();tab('chat');toBottom();return true}
+ const live=liveNodesFor(c);
+ for(const n of live)$('#msgs').append(n);
+ $('#empty').classList.toggle('hide',!!(c?.messages.length||live.length));
+ drawChats();syncRunBanner();tab('chat');toBottom();return true}
 $('#newchat').onclick=()=>openChat(null);
+$('#runbargo').onclick=()=>{const ac=activeChat();if(ac)openChat(ac)};
+$('#runbarstop').onclick=()=>$('#chatstop').click();
 const toBottom=()=>{$('#scroll').scrollTop=1e9};
 
 /* ---------- Affichage des messages (mise en forme simple et sûre) ---------- */
@@ -614,14 +643,15 @@ function waitBox(){
   const set=(n,v)=>{if(n.textContent!==v)n.textContent=v};
   set(title,t.title);set(big,t.big);set(sub,t.sub);
   track.classList.toggle('unknown',t.bar==null);fill.style.transform=t.bar==null?'':`scaleX(${Math.max(.02,Math.min(1,t.bar))})`}
- // Une mise à jour du texte par seconde suffit.
- const clock=setInterval(()=>{if(!box.isConnected&&last)clearInterval(clock);else draw()},1000);
- return{node:box,update(r){const k=r.tokens+'/'+r.read_pct;if(k!==key){key=k;at=performance.now()}last=r;draw()},remove(){clearInterval(clock);box.remove()}}}
+ // Une mise à jour du texte par seconde suffit (reste actif même si l'utilisateur change de conversation et revient).
+ let stopped=false;
+ const clock=setInterval(()=>{if(stopped){clearInterval(clock);return}draw()},1000);
+ return{node:box,update(r){const k=r.tokens+'/'+r.read_pct;if(k!==key){key=k;at=performance.now()}last=r;draw()},remove(){stopped=true;clearInterval(clock);box.remove()}}}
 
 /* ---------- Suivi en direct ---------- */
 let wasDownloading=false,wasZipping=false,engine=null,bubble=null,waiting=false,replyId=0,replyChat=null,loading=null,waitCard=null,zipHidden='',musicUiDone=false;
 const busy=()=>!!(loading||waiting||imgJob||musicJob);
-function setBusy(){$('#send').classList.toggle('hide',busy());$('#chatstop').classList.toggle('hide',!busy())}
+function setBusy(){$('#send').classList.toggle('hide',busy());$('#chatstop').classList.toggle('hide',!busy());drawChats();syncRunBanner()}
 function render(s){
  const h=s.hw;
  $('#cpu').textContent=h.cpu_name;
@@ -663,17 +693,21 @@ function render(s){
  updateMusicCard(s.engine);
  if(!$('#t-music').classList.contains('hide'))renderMusicSetup(s);
  if(waiting&&bubble&&r.id===replyId){
-  const stick=$('#scroll').scrollHeight-$('#scroll').scrollTop-$('#scroll').clientHeight<90;
+  const viewing=chat===replyChat;
+  const stick=viewing&&($('#scroll').scrollHeight-$('#scroll').scrollTop-$('#scroll').clientHeight<90);
   setAnswer(bubble,r.text,r.thinking);
   // Tant que rien n'est écrit, la carte d'attente remplace la bulle vide.
   bubble.classList.toggle('hide',r.active&&!r.text&&!r.thinking);
-  if(r.active){waitCard?.update(r);$('#chatinfo').textContent=''}
+  if(r.active){waitCard?.update(r);if(viewing)$('#chatinfo').textContent=''}
   else{
-   waiting=false;waitCard?.remove();waitCard=null;bubble.classList.remove('hide');setBusy();
-   if(r.error)bubble.append(el('div','⚠ '+r.error,'red'));
-   if(r.text)replyChat.messages.push({role:'assistant',content:r.text});else replyChat.messages.pop();
-   saveChats();const doneBubble=bubble,doneText=r.text;if(r.text){bubble.append(speakBtn(()=>doneText));if(store.get('autospeak',false))api('voice_speak',{prompt:doneText,lang:voiceLang()}).catch(()=>{})}autoSave(doneText).then(m=>{if(m&&doneBubble)doneBubble.append(el('div',m,'mut'))}).catch(()=>{});
-   $('#chatinfo').textContent=`Terminé en ${dur(r.elapsed)} · ${r.tokens} tokens`+(r.tps?` · ${r.tps.toFixed(1)} tokens/s`:'');bubble=null}
+   const targetChat=replyChat,doneBubble=bubble,doneText=r.text;
+   waiting=false;replyChat=null;bubble=null;waitCard?.remove();waitCard=null;doneBubble.classList.remove('hide');
+   if(r.error)doneBubble.append(el('div','⚠ '+r.error,'red'));
+   if(r.text)targetChat.messages.push({role:'assistant',content:r.text});else targetChat.messages.pop();
+   saveChats();setBusy();
+   if(r.text){doneBubble.append(speakBtn(()=>doneText));if(store.get('autospeak',false))api('voice_speak',{prompt:doneText,lang:voiceLang()}).catch(()=>{})}
+   autoSave(doneText).then(m=>{if(m&&doneBubble)doneBubble.append(el('div',m,'mut'))}).catch(()=>{});
+   if(viewing)$('#chatinfo').textContent=`Terminé en ${dur(r.elapsed)} · ${r.tokens} tokens`+(r.tps?` · ${r.tps.toFixed(1)} tokens/s`:'')}
   if(stick)toBottom()}
 }
 function renderEngine(e){
@@ -705,7 +739,7 @@ function renderZip(z){
  if(wasZipping&&!z.active){loadModels().catch(()=>{});if(view==='local')loadLocal().catch(()=>{})}
  wasZipping=z.active;
  if(!z.model)return;
- const label={q4:'Compression 4 bits (Q4_0)',ternary:'Compression ternaire 2 bits',stream:'Test couche par couche'}[z.mode]||z.mode;
+ const label={double:'Double compression (Q2_K)',q3k:'Compression 3 bits (Q3_K_S)',q4:'Compression 4 bits (Q4_K / Q4_0)',ternary:'Compression ternaire 2 bits',stream:'Test couche par couche'}[z.mode]||z.mode;
  $('#zipname').textContent=label+' · '+short(z.model);
  $('#zipbarbox').classList.toggle('hide',!z.active);$('#zipbar').style.width=z.percent+'%';
  $('#zipstop').classList.toggle('hide',!z.active);$('#zipclose').classList.toggle('hide',z.active);
@@ -713,7 +747,11 @@ function renderZip(z){
  const r=z.result;
  let t=z.active?`${z.percent.toFixed(0)} %`+(z.eta_secs!=null?` · ⏱ reste ${dur(z.eta_secs)}`:'')+' · '+z.message:z.message;
  if(r&&z.mode==='stream')t=`✔ ${r.layers} couche(s), ${r.matrices} matrice(s) en ${dur(r.seconds)} · ${size(r.total_bytes)} de poids parcourus, au maximum ${size(r.largest_bytes)} chargés à la fois · hausse de RAM relevée : ${size(r.ram_increase)} (test de calcul, pas une réponse du modèle)`;
- else if(r)t=`✔ Fichier : ${size(r.input_bytes)} → ${size(r.output_bytes)} en ${dur(r.seconds)} · erreur sur les poids : ${r.error_percent.toFixed(1)} % ${z.mode==='ternary'?'(très forte perte : qualité des réponses non garantie, .mcz illisible par llama.cpp)':'(GGUF lisible par llama.cpp)'} · hausse de RAM relevée : ${size(r.ram_increase)}`;
+ else if(r){
+  const gain=r.input_bytes>0?Math.round((1-r.output_bytes/r.input_bytes)*100):0;
+  const eng=r.engine?` · moteur : ${r.engine}`:(r.error_percent!=null?` · erreur poids : ${r.error_percent.toFixed(1)} %`:'');
+  const compat=z.mode==='ternary'?'(.mcz expérimental, non lisible par llama.cpp)':'(GGUF 100 % lisible par le moteur)';
+  t=`✔ ${size(r.input_bytes)} → ${size(r.output_bytes)} (${gain>0?'-'+gain+' %':'inchangé'}) en ${dur(r.seconds)}${eng} ${compat} · hausse de RAM : ${size(r.ram_increase)}`}
  $('#zipinfo').textContent=t}
 let ticking=false,timer;
 async function tick(){
@@ -842,7 +880,7 @@ async function ensureText(name,show){
 /* ---------- Envoi d'un message ---------- */
 async function send(){
  const text=$('#say').value.trim();if(!text&&!files.length)return;
- if(busy())return;
+ if(busy()){await say('Une génération est encore en cours. Clique sur « Revenir » pour la voir, ou arrête-la avec ■ avant d\'envoyer un nouveau message.');return}
  if(!current){await say('Télécharge ou choisis d\'abord un modèle.');return}
  const model=current;
  if(kindOf(model)==='image'||kindOf(model)==='video'){if(!text)return;$('#say').value='';grow();$('#empty').classList.add('hide');try{await generateImage(text)}catch(e){await say(e.message)}return}
@@ -850,11 +888,11 @@ async function send(){
  const info=locals.find(m=>m.name===model);
  if(pics.length&&!info?.vision){await say('Ce modèle ne sait pas lire les images. Cherche un modèle « 👁 Texte + vision » dans Rechercher (il se télécharge avec son fichier de vision), puis choisis-le ici.');return}
  const message={role:'user',content:docs.map(f=>`Fichier « ${f.name} » :\n\`\`\`\n${f.text}\n\`\`\`\n`).join('')+(text||(pics.length?'Décris cette image en détail.':'')),show:text||(pics.length?'(image)':''),files:docs.map(f=>f.name),pics,imgs:pics.length};
- loading={cancel:false};setBusy();
  const created=!chat,target=ensureChat(text||sent[0].name||'Image');
  const mine=messageNode(message),answer=el('div','…','msg ai');
+ loading={cancel:false,chat:target,nodes:[mine,answer]};setBusy();
  $('#empty').classList.add('hide');$('#msgs').append(mine,answer);$('#say').value='';files=[];drawFiles();grow();toBottom();
- const undo=()=>{mine.remove();answer.remove();$('#say').value=text;files=sent;drawFiles();grow();if(created){chats=chats.filter(c=>c!==target);chat=null;saveChats()}$('#empty').classList.toggle('hide',!!chat?.messages.length)};
+ const undo=()=>{mine.remove();answer.remove();if(chat===target){$('#say').value=text;files=sent;drawFiles();grow()}if(created){chats=chats.filter(c=>c!==target);if(chat===target)chat=null;saveChats()}if(chat===target||!chat)$('#empty').classList.toggle('hide',!!chat?.messages.length)};
  try{
   if(!await ensureText(model,t=>{answer.textContent=t})){undo();return}
   if(loading.cancel){undo();return}
@@ -865,9 +903,11 @@ async function send(){
   const sysMsg=[(store.get('sys','')||'').trim(),await projectPrompt()].filter(Boolean).join('\n\n');const history=(sysMsg?[{role:'system',content:sysMsg}]:[]).concat(target.messages.filter(m=>m.role!=='image').map((m,i,all)=>({role:m.role,content:m.pics?.length&&m===target.messages[lastPics]?[{type:'text',text:m.content},...m.pics.map(u=>({type:'image_url',image_url:{url:u}}))]:m.content})));
   try{replyId=(await api('chat',{messages:history,max_tokens:+$('#maxt').value,...(store.get('temp','auto')==='auto'?{}:{temperature:+store.get('temp')})})).id}catch(e){target.messages.pop();throw e}
   bubble=answer;replyChat=target;waiting=true;saveChats();
-  // La carte apparaît tout de suite, sans attendre le premier relevé.
-  waitCard?.remove();waitCard=waitBox();answer.after(waitCard.node);answer.classList.add('hide');
-  waitCard.update({tokens:0,read_pct:null,eta_read:null,usual_wait:null});toBottom();tick();
+  // La carte apparaît tout de suite, sans attendre le premier relevé (rattachée même si l'utilisateur a changé d'onglet).
+  waitCard?.remove();waitCard=waitBox();
+  if(chat===target&&answer.isConnected)answer.after(waitCard.node);
+  answer.classList.add('hide');
+  waitCard.update({tokens:0,read_pct:null,eta_read:null,usual_wait:null});if(chat===target)toBottom();tick();
  }catch(e){undo();await say(e.message)}
  finally{loading=null;setBusy()}}
 $('#send').onclick=send;
@@ -925,7 +965,7 @@ async function generateImage(description){
  $('#empty').classList.add('hide');$('#msgs').append(messageNode(mine));toBottom();
  const c=addCard((kindNow==='video'?'🎬 ':'🖼 ')+short(model.name)),status=el('div');
  c.append(status);
- loading={cancel:false};setBusy();
+ loading={cancel:false,chat:target,nodes:[c]};setBusy();
  let r;
  try{
   let prompt=description;
@@ -938,7 +978,7 @@ async function generateImage(description){
  const info=el('div','Démarrage…'),bar=el('div',null,'bar'),fill=el('i');bar.append(fill);
  // Si le modèle a traduit la description, on affiche le prompt final (anglais) réellement envoyé au moteur.
  status.replaceChildren(el('div','Prompt envoyé au moteur : '+r.prompt,'mut'),info,bar);
- remember(model.name,kindNow);imgJob={file:r.file,status,info,bar,fill,prompt:r.prompt,chat:target};setBusy();tick()}
+ remember(model.name,kindNow);imgJob={file:r.file,card:c,status,info,bar,fill,prompt:r.prompt,chat:target};setBusy();tick()}
 function updateImageCard(e){
  const j=imgJob;if(!j)return;
  const end=()=>{imgJob=null;setBusy()};
@@ -961,7 +1001,7 @@ async function loadLocal(){
   const start=kind=>{remember(m.name,kind);selectModel(m.name);if(openChat(null))$('#say').focus()};
   if(m.helper)c.append(el('div','🧩 Pièce d\'un modèle (LoRA, VAE ou encodeur) : elle ne se lance pas seule.','yellow'));
   if(usable(m)&&!m.helper)row.append(button('💬 Discuter',async()=>start('text')),button('🖼 Créer des images',async()=>start('image')));
-  if(!m.partial&&/\.(gguf|mcz)$/i.test(m.name))row.append(button('🗜 Compresser / tester',()=>compressMenu(m.name)));
+  if(!m.partial&&!m.helper&&/\.(gguf|safetensors|ckpt|mcz)$/i.test(m.name))row.append(button('🗜 Compresser / tester',()=>compressMenu(m.name)));
   row.append(button('🗑 Supprimer',async()=>{if(!await ask(`Supprimer définitivement « ${m.name} » (${size(m.size)}) de ton PC ?`))return;await api('delete',{name:m.name});await loadLocal();await loadModels()},'del'));
   const st=modelStatus[m.name];
   if(st?.status==='update')row.prepend(el('div','🔄 Nouvelle version disponible ('+(st.local_size===st.remote_size?'contenu modifié, même taille : '+size(st.remote_size):size(st.local_size)+' → '+size(st.remote_size))+')','yellow'),button('⬆ Mettre à jour',()=>updateModel(m,st),'go'));
@@ -975,13 +1015,15 @@ async function loadLocal(){
   c.append(row);out.append(c)}
 }
 async function compressMenu(name){
- const choices=name.endsWith('.mcz')?[]:[
-  ['q4','4 bits (Q4_0) : crée un vrai GGUF, lisible par llama.cpp. Il faut un modèle F32, F16 ou BF16.'],
-  ['ternary','2 bits ternaire (-1, 0, +1) : fichier le plus petit, mais forte perte de précision. Expérimental, aucun moteur de chat ne le lit.']];
- choices.push(['stream','Test couche par couche : lit le modèle une matrice à la fois et mesure la RAM. Ne génère pas de texte.']);
- const mode=await choose(`${short(name)}\n\nL'original est toujours conservé.`,choices);
+ const isMcz=name.endsWith('.mcz'),isGguf=/\.gguf$/i.test(name);
+ const choices=isMcz?[]:[
+  ['double','⚡ Double compression (Q2_K — ~2,6 bits/poids) : taille minimale, fonctionne même sur un modèle déjà quantifié (Q4/Q8) et préserve les couches critiques. 100 % lisible par llama.cpp / sd-cli.'],
+  ['q3k','⚖ Compression 3 bits équilibrée (Q3_K_S) : -25 à -30 % de RAM par rapport au Q4 tout en gardant une très bonne compréhension.'],
+  ['q4','✨ Compression simple 4 bits (Q4_K_M / Q4_0) : meilleure qualité (idéal depuis F16, Q8_0 ou safetensors). 100 % lisible par le moteur.']];
+ if(isGguf||isMcz)choices.push(['stream','🧪 Test couche par couche : lit le modèle une matrice à la fois et mesure la RAM. Ne génère pas de texte.']);
+ const mode=await choose(`${short(name)}\n\nL'original est toujours conservé. Le fichier compressé est un vrai GGUF compris directement par le moteur.`,choices);
  if(!mode)return;
- zipHidden='';await api('compress',{name,mode});tick()}
+ zipHidden='';await api('compress',{name,mode,kind:kindOf(name)});tick()}
 // Mises à jour des IA : comparaison avec Hugging Face (empreinte et taille), ancien fichier gardé jusqu'à la fin du nouveau.
 let modelStatus={},modelsLast=0,checking=false;
 function drawUpdateBadge(){const n=Object.values(modelStatus).filter(x=>x.status==='update').length;

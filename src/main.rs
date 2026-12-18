@@ -853,7 +853,20 @@ impl App {
                 let root = self.root();
                 let model = storage::scan(&root).into_iter().find(|m| m.name == p.name && !m.partial).ok_or("Modèle introuvable.")?;
                 if model.files.len() != 1 { return Err("Les modèles en plusieurs parties ne sont pas pris en charge ici.".into()); }
-                self.compressor.start(root.join(&model.files[0]), model.name, &p.mode)?;
+                let cfg = self.config.read().unwrap().clone();
+                let threads = self.hw.read().unwrap().cores.max(1);
+                let is_image = p.kind == "image" || p.kind == "video" || {
+                    let low = model.name.to_ascii_lowercase();
+                    low.ends_with(".safetensors") || low.ends_with(".ckpt")
+                        || low.contains("qwen-image") || low.contains("qwen_image")
+                        || low.contains("flux") || low.contains("sdxl")
+                        || low.contains("stable-diffusion") || low.contains("z-image")
+                        || low.contains("z_image") || low.contains("lustify")
+                        || low.contains("realistic") || low.contains("dreamshaper")
+                        || low.contains("juggernaut") || low.contains("wan2")
+                };
+                let tools = jobs::EngineTools { llama_exe: cfg.llama_exe, sd_exe: cfg.sd_exe, is_image, threads };
+                self.compressor.start(root.join(&model.files[0]), model.name, &p.mode, tools)?;
                 Ok(json!({ "ok": true }))
             }
             "compress_cancel" => { self.compressor.cancel(); Ok(json!({ "ok": true })) }

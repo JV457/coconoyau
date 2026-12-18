@@ -13,7 +13,8 @@
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageEncoder, RgbImage};
+use image::{ImageEncoder, RgbImage};
+use rayon::prelude::*;
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::Path;
@@ -87,6 +88,70 @@ pub fn generation_dimensions(target_w: u32, target_h: u32, mode: Compression) ->
     }
 }
 
+/// Reconstruction de netteté adaptative sur la luminance (inspirée de AMD FidelityFX CAS) :
+/// renforce les contours et micro-détails sans décaler les couleurs ni créer de halos blancs/noirs
+/// (le renforcement est borné par le contraste local du voisinage 3×3). Exécuté en parallèle sur tous les cœurs.
+pub fn cas_sharpen_luma(img: &RgbImage, strength: f32) -> RgbImage {
+    let (w, h) = img.dimensions();
+    if w < 3 || h < 3 || strength <= 0.0 { return img.clone(); }
+    let src = img.as_raw();
+    let stride = (w as usize) * 3;
+
+    // Pré-calcul de la luminance Rec.709 pour toute l'image.
+    let mut luma = vec![0.0f32; (w as usize) * (h as usize)];
+    luma.par_chunks_mut(w as usize).enumerate().for_each(|(y, row)| {
+        let row_src = &src[y * stride..(y + 1) * stride];
+        for x in 0..w as usize {
+            let i = x * 3;
+            row[x] = 0.2126 * row_src[i] as f32 + 0.7152 * row_src[i + 1] as f32 + 0.0722 * row_src[i + 2] as f32;
+        }
+    });
+
+    let mut out = vec![0u8; src.len()];
+    let w_us = w as usize;
+    let h_us = h as usize;
+    let peak = -1.0 / (8.0 - 3.0 * strength.clamp(0.0, 1.0)); // [-1/8 .. -1/5]
+
+    out.par_chunks_mut(stride).enumerate().for_each(|(y, dst_row)| {
+        let src_row = &src[y * stride..(y + 1) * stride];
+        if y == 0 || y + 1 == h_us {
+            dst_row.copy_from_slice(src_row);
+            return;
+        }
+        let up = &luma[(y - 1) * w_us..y * w_us];
+        let mid = &luma[y * w_us..(y + 1) * w_us];
+        let dn = &luma[(y + 1) * w_us..(y + 2) * w_us];
+        dst_row[..3].copy_from_slice(&src_row[..3]);
+        dst_row[(w_us - 1) * 3..].copy_from_slice(&src_row[(w_us - 1) * 3..]);
+
+        for x in 1..(w_us - 1) {
+            let b = up[x];
+            let d = mid[x - 1];
+            let e = mid[x];
+            let f = mid[x + 1];
+            let g = dn[x];
+
+            let mn = b.min(d).min(e).min(f).min(g);
+            let mx = b.max(d).max(e).max(f).max(g);
+            let soft_min = mn.min(255.0 - mx);
+            let amp = (soft_min / mx.max(1.0)).clamp(0.0, 1.0).sqrt();
+            let weight = amp * peak;
+
+            let sharpened = ((b + d + f + g) * weight + e) / (1.0 + 4.0 * weight);
+            // Borne anti-halo : jamais au-delà du min/max local (avec une infime marge pour le piqué).
+            let clamped = sharpened.clamp((mn - 4.0).max(0.0), (mx + 4.0).min(255.0));
+            let delta = clamped - e;
+
+            let i = x * 3;
+            dst_row[i] = (src_row[i] as f32 + delta).clamp(0.0, 255.0).round() as u8;
+            dst_row[i + 1] = (src_row[i + 1] as f32 + delta).clamp(0.0, 255.0).round() as u8;
+            dst_row[i + 2] = (src_row[i + 2] as f32 + delta).clamp(0.0, 255.0).round() as u8;
+        }
+    });
+
+    RgbImage::from_raw(w, h, out).unwrap_or_else(|| img.clone())
+}
+
 /// Agrandit (ou ajuste) l'image générée vers `(target_w, target_h)` et écrit le fichier final
 /// compressé de façon atomique (via `.tmp` puis renommage). Supprime `raw_path` si différent.
 pub fn finalize_image(raw_path: &Path, final_path: &Path, target_w: u32, target_h: u32, mode: Compression) -> Result<(), String> {
@@ -97,19 +162,20 @@ pub fn finalize_image(raw_path: &Path, final_path: &Path, target_w: u32, target_
     if (cur_w, cur_h) != (target_w, target_h) {
         let ratio = (target_w as f32 / cur_w.max(1) as f32).max(target_h as f32 / cur_h.max(1) as f32);
         if mode == Compression::Double && ratio > 2.2 {
-            // Agrandissement progressif en deux étapes (×2 puis taille finale) pour limiter le flou.
+            // Agrandissement progressif en deux étapes (×2 puis taille finale) avec reconstruction
+            // adaptative de la luminance (CAS) à chaque étape : netteté sans halos ni franges colorées.
             let mid_w = (target_w / 2).max(cur_w);
             let mid_h = (target_h / 2).max(cur_h);
             let mid = imageops::resize(&rgb, mid_w, mid_h, FilterType::Lanczos3);
-            let mid = DynamicImage::ImageRgb8(mid).unsharpen(0.8, 3).to_rgb8();
+            let mid = cas_sharpen_luma(&mid, 0.75);
             let full = imageops::resize(&mid, target_w, target_h, FilterType::Lanczos3);
-            rgb = DynamicImage::ImageRgb8(full).unsharpen(0.7, 4).to_rgb8();
+            rgb = cas_sharpen_luma(&full, 0.65);
         } else {
             let full = imageops::resize(&rgb, target_w, target_h, FilterType::Lanczos3);
             rgb = if mode == Compression::None {
                 full
             } else {
-                DynamicImage::ImageRgb8(full).unsharpen(0.7, 3).to_rgb8()
+                cas_sharpen_luma(&full, 0.6)
             };
         }
     }
@@ -128,12 +194,12 @@ pub fn finalize_image(raw_path: &Path, final_path: &Path, target_w: u32, target_
                     .map_err(|e| format!("Encodage PNG impossible : {e}"))?;
             }
             Compression::Single => {
-                let mut enc = JpegEncoder::new_with_quality(&mut w, 86);
+                let mut enc = JpegEncoder::new_with_quality(&mut w, 88);
                 enc.encode(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
                     .map_err(|e| format!("Encodage JPEG impossible : {e}"))?;
             }
             Compression::Double => {
-                let mut enc = JpegEncoder::new_with_quality(&mut w, 74);
+                let mut enc = JpegEncoder::new_with_quality(&mut w, 80);
                 enc.encode(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
                     .map_err(|e| format!("Encodage JPEG impossible : {e}"))?;
             }

@@ -13,7 +13,13 @@ jobs:
       contents: write       # pour déposer l'installateur signé dans le dépôt et créer la Release
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Cloner le dépôt (compatible SHA-256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" .
+          git checkout "${{ github.ref_name }}"
+          git fetch --tags -q
 
       # Garde-fou : chaque version, même la plus minuscule, doit avoir un NOUVEAU numéro, sinon l'appli ne la détecterait pas.
       - name: Vérifier le numéro de version

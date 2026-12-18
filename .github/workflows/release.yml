@@ -9,9 +9,15 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Cloner le dépôt (compatible SHA-256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # actions/checkout@v4 initialise un dépôt SHA-1 et échoue sur un dépôt Git SHA-256
+          # (« mismatched algorithms: client sha1; server sha256 »). `git clone` négocie SHA-256 automatiquement.
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" .
+          git checkout "${{ github.ref_name }}"
+          git fetch --tags -q
 
       - name: Vérifier les versions et les fichiers Linux
         id: ver

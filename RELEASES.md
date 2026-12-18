@@ -3,6 +3,23 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.27 — 18 décembre 2026 : correctif mises à jour GitHub, double compression modèles + images, navigation libre pendant une génération
+
+- **Mises à jour et GitHub corrigés :**
+  - `update::check()` compare désormais la dernière Release GitHub **et** `update.json` pour toujours retenir la version la plus récente (une vieille release mal taguée comme `v1.9.23` ne masque plus les mises à jour).
+  - Les Releases GitHub proposent aussi les fichiers Linux (`.pkg.tar.zst` et `.tar.gz`), pas uniquement le `.exe` Windows.
+  - `/usr/local/bin/coconoyau` n'est plus confondu avec un paquet `pacman` (`/usr/bin/` uniquement).
+  - Les workflows GitHub Actions (`release.yml` et `signature.yml`) utilisent `git clone` au lieu de `actions/checkout@v4`, corrigeant l'erreur SHA-256 (`mismatched algorithms: client sha1; server sha256`).
+- **Double compression des modèles IA (100 % lisible par les moteurs) :**
+  - Nouveau mode **Double compression `Q2_K`** (~2,6 bits/poids) et **3 bits équilibré `Q3_K_S`** + **4 bits `Q4_K_M`** qui pilotent automatiquement `llama-quantize --allow-requantize --leave-output-tensor` (modèles texte GGUF, y compris déjà quantifiés Q4/Q8 !) et `sd-cli -M convert` (modèles image `.gguf` et `.safetensors`).
+  - Repli Rust pur enrichi dans `memory_compressor.rs` avec un véritable encodeur/décodeur `Q2_K` (GGML type 10) et la lecture `Q8_0`/`Q4_0`, tous lisibles par `llama.cpp`.
+- **Double compression d'images améliorée :**
+  - Reconstruction adaptative sur la luminance (CAS anti-halo) en 2 étapes dans `image_post.rs`, préservant la netteté sans franges colorées.
+  - Les modèles SD 1.5 / SDXL classiques conservent un CFG équilibré (4.5) et leur prompt négatif en double compression, tandis que les modèles Flow/DiT/Turbo (Qwen Image, Flux, Z-Image) profitent de la passe unique CFG 1.0.
+- **Navigation libre entre conversations pendant une génération :**
+  - Cliquer sur la conversation en cours depuis un autre onglet (Images, Mes modèles, Réglages…) y ramène aussitôt sans bloquer.
+  - Ouvrir une autre conversation ou `✎ Nouveau chat` pendant qu'une réponse/image tourne est désormais possible : la génération continue en arrière-plan, la conversation active est marquée `⏳` dans la barre latérale, et un bandeau « ↩ Revenir » permet d'y retourner en un clic.
+
 ## 2.9.26 — 18 décembre 2026 : Full HD 1920×1080 + compression simple et double compression rapide
 
 - **Pourquoi :** générer une grande image (comme 1536×1024 ou 1920×1080) sur processeur seul avec un modèle lourd comme Qwen Image 2.1 prenait plus de 4 h 30 (844 s/étape) et produisait un gros fichier PNG.
