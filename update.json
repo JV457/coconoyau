@@ -1,9 +1,9 @@
 {
   "version": "2.9.29",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Qualité et compréhension nettement améliorées en double compression : vrai CFG (3.5 Qwen Image / 5.0 SDXL, 1.0 réservé aux modèles Turbo/Z-Image), EasyCache plus fin (0.15), calcul 640×352 -> 1920×1080 (JPEG 85), et choix prioritaire d'un traducteur uncensored/abliterated.",
+  "notes": "- **Qualité et fidélité au prompt corrigées (`runner.rs`, `image_post.rs`) :**   - `Qwen Image 2.1`, `Flux Dev` et `SDXL`/`SD 1.5` classiques ne reçoivent plus `--cfg-scale 1.0` (qui désactivait la guidance et rendait l'image floue ou hors-sujet) : ils passent à un vrai CFG équilibré (`3.5` pour Qwen Image / Flow, `5.0` pour SDXL/SD 1.5). Seuls les modèles distillés (`Turbo`, `Z-Image`, `Lightning`, `Schnell`, `LCM`) restent en passe unique `CFG 1.0`.   - Seuil `EasyCache` abaissé de `0.25` à `0.15` pour ne plus sauter près de la moitié des étapes.   - Résolution interne en double compression ",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "",
+  "exe_sha256": "2a42706ae2f777c93466a3b40eed041318ee57741590421844c98fc675fe1d59",
   "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.29-1-x86_64.pkg.tar.zst",
   "linux_tar_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
 }
