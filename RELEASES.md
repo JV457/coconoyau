@@ -3,6 +3,10 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.30 — 18 décembre 2026 : relance automatique réparée après mise à jour Linux
+
+- **Correctif relance auto sous Linux (`update.rs`) :** après `pkexec pacman -U` (ou remplacement sur place), `/proc/self/exe` renvoyait `/usr/bin/coconoyau (deleted)`, ce qui faisait échouer la relance automatique (`os error 2`) même si la mise à jour était bien installée. Le chemin réel est maintenant mémorisé *avant* le remplacement (avec nettoyage du suffixe ` (deleted)`), donc CocoNoyau se ferme et se rouvre tout seul sans erreur.
+
 ## 2.9.29 — 18 décembre 2026 : images beaucoup plus nettes et fidèles au prompt en double compression
 
 - **Qualité et fidélité au prompt corrigées (`runner.rs`, `image_post.rs`) :**

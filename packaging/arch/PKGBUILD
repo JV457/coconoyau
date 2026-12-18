@@ -2,7 +2,7 @@
 # Paquet binaire : télécharge l'exécutable déjà compilé (dist/CocoNoyau-Linux-x86_64.tar.gz),
 # ne recompile rien. Simple et rapide à installer, même sur un vieux PC.
 pkgname=coconoyau
-pkgver=2.9.29
+pkgver=2.9.30
 pkgrel=1
 pkgdesc="Chercher, vérifier, télécharger et lancer des modèles d'IA en local (texte et images)"
 arch=('x86_64')
@@ -11,7 +11,7 @@ license=('custom')
 depends=('webkit2gtk-4.1' 'gtk3')
 source=("coconoyau-$pkgver.tar.gz::https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
         "coconoyau.desktop")
-sha256sums=('28c6ce54cae98f088abb9ac72439acb96e42b3cd4925eb73bc1b99a36f615621'
+sha256sums=('5714ece589f53af1cb3a8a71752aaec3aedbdaf228eb7d88bc2ef43679221cf2'
             'SKIP')
 
 package() {

@@ -338,8 +338,24 @@ fn download_and_launch_windows(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> 
 /// avant que celui-ci ne se ferme (via le même mécanisme qu'aujourd'hui : `launched: true` fait que la
 /// fenêtre appelle `quit` après un court délai), pour un résultat identique à Windows : l'appli se ferme
 /// puis se rouvre toute seule, sans rien à faire.
+/// Sous Linux, quand un paquet `pacman` ou un remplacement sur place écrase l'exécutable en cours,
+/// `/proc/self/exe` (lu par `std::env::current_exe()`) reçoit le suffixe `" (deleted)"`.
+/// Si on le lit APRÈS le remplacement, `Command::new(...)` échoue avec `ENOENT (os error 2)`.
+fn clean_exe_path(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_suffix(" (deleted)") {
+        Some(clean) => PathBuf::from(clean),
+        None => p,
+    }
+}
+
 fn download_and_apply_linux(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Result<(), String> {
     if !safe_url(url) { return Err("Adresse de téléchargement refusée (https obligatoire).".into()); }
+    // On capture le chemin réel de l'exécutable AVANT que `pacman -U` ou `rename` ne remplace le fichier
+    // (après remplacement, `/proc/self/exe` renvoie « /usr/bin/coconoyau (deleted) »).
+    let relaunch_exe = clean_exe_path(
+        std::env::current_exe().map_err(|e| format!("Emplacement du programme introuvable : {e}"))?,
+    );
     set(state, |s| *s = UpdateJob { active: true, message: "Téléchargement de la mise à jour…".into(), ..Default::default() });
     let is_pkg = url.ends_with(".pkg.tar.zst");
     let result = (|| -> Result<(), String> {
@@ -389,7 +405,7 @@ fn download_and_apply_linux(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Res
             }
         } else {
             set(state, |s| s.message = "Installation de la mise à jour…".into());
-            let current = std::env::current_exe().map_err(|e| format!("Emplacement du programme introuvable : {e}"))?;
+            let current = &relaunch_exe;
             let exe_dir = current.parent().ok_or("Dossier du programme introuvable.")?;
             let extract_dir = dir.join("coconoyau-maj-extrait");
             let _ = std::fs::remove_dir_all(&extract_dir);
@@ -407,12 +423,11 @@ fn download_and_apply_linux(hf: &Hf, url: &str, state: &Mutex<UpdateJob>) -> Res
             copied?;
             #[cfg(unix)]
             { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)); }
-            std::fs::rename(&staged, &current).map_err(|e| format!("Remplacement impossible : {e}"))?;
+            std::fs::rename(&staged, current).map_err(|e| format!("Remplacement impossible : {e}"))?;
         }
 
         // Un nouvel exemplaire tourne déjà quand la fenêtre, un instant plus tard, ferme celui-ci.
-        let current = std::env::current_exe().map_err(|e| format!("Emplacement du programme introuvable : {e}"))?;
-        std::process::Command::new(&current).spawn().map_err(|e| format!("Mise à jour installée, mais impossible de relancer CocoNoyau tout seul : relance-le toi-même. ({e})"))?;
+        std::process::Command::new(&relaunch_exe).spawn().map_err(|e| format!("Mise à jour installée, mais impossible de relancer CocoNoyau tout seul : relance-le toi-même. ({e})"))?;
         Ok(())
     })();
     match result {
@@ -491,6 +506,12 @@ mod tests {
         assert_eq!(install_mode_from_path(Path::new("/usr/local/bin/coconoyau")), LinuxInstall::Portable);
         assert_eq!(install_mode_from_path(Path::new("/home/florient/CocoNoyau-app/coconoyau")), LinuxInstall::Portable);
         assert_eq!(install_mode_from_path(Path::new("/opt/coconoyau/coconoyau")), LinuxInstall::Portable);
+    }
+
+    #[test]
+    fn clean_exe_path_strips_linux_deleted_suffix() {
+        assert_eq!(clean_exe_path(PathBuf::from("/usr/bin/coconoyau (deleted)")), PathBuf::from("/usr/bin/coconoyau"));
+        assert_eq!(clean_exe_path(PathBuf::from("/usr/bin/coconoyau")), PathBuf::from("/usr/bin/coconoyau"));
     }
 
     #[test]
