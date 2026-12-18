@@ -3,6 +3,13 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.28 — 18 décembre 2026 : suivi de progression en direct pendant la double compression
+
+- **Affichage en temps réel de la compression (`sd-cli` et `llama-quantize`) :**
+  - Lecture en flux sur `\r` et `\n` (pour capter les barres de `sd-cli -M convert` du type `|###| 1072/1130 - 36.17MB/s` qui ne faisaient pas de retour à la ligne).
+  - Affichage en direct du **pourcentage**, du **nombre de tenseurs traités**, de la **vitesse (Mo/s)**, de la **taille écrite sur le disque (`.part`)** et du **temps restant estimé**.
+  - Repli automatique sur la taille écrite du fichier `.part` si un moteur tamponne sa sortie.
+
 ## 2.9.27 — 18 décembre 2026 : correctif mises à jour GitHub, double compression modèles + images, navigation libre pendant une génération
 
 - **Mises à jour et GitHub corrigés :**

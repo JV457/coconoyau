@@ -14,7 +14,7 @@ use crate::memory_compressor::{self as mc, Format};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,10 +56,31 @@ pub fn find_llama_quantize(llama_exe: &str) -> Option<PathBuf> {
     cand.is_file().then_some(cand)
 }
 
-/// Extrait `(courant, total)` d'une ligne de progression de `llama-quantize` ou `sd-cli`,
-/// ex. `[  12/ 291] blk.0.attn_q.weight ...` ou `|###| 12/291`.
+/// Extrait `(courant, total, libellé)` d'une ligne de progression de `llama-quantize` ou `sd-cli`,
+/// ex. `[  12/ 291] blk.0.attn_q.weight ...` ou `|####   | 1072/1130 -  36.17MB/s`.
 pub fn parse_quant_progress(line: &str) -> Option<(u64, u64, String)> {
-    // Format llama-quantize : "[  12/ 291] nom_tenseur ..."
+    // Nettoie les éventuelles séquences ANSI (ex. \x1b[K).
+    let clean: String = {
+        let mut s = String::with_capacity(line.len());
+        let mut it = line.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '\x1b' {
+                if it.peek() == Some(&'[') {
+                    it.next();
+                    while let Some(&n) = it.peek() {
+                        it.next();
+                        if n.is_ascii_alphabetic() { break; }
+                    }
+                }
+            } else {
+                s.push(c);
+            }
+        }
+        s
+    };
+    let line = clean.trim();
+
+    // Format 1 : llama-quantize -> "[  12/ 291] blk.0.attn_q.weight ..."
     if let Some(open) = line.find('[') {
         if let Some(rel_close) = line[open + 1..].find(']') {
             let inside = &line[open + 1..open + 1 + rel_close];
@@ -74,7 +95,64 @@ pub fn parse_quant_progress(line: &str) -> Option<(u64, u64, String)> {
             }
         }
     }
+
+    // Format 2 : sd-cli -M convert -> "|####   | 1072/1130 -  36.17MB/s"
+    if let Some((_, after_bar)) = line.rsplit_once('|') {
+        let after_bar = after_bar.trim();
+        let (frac, tail) = match after_bar.split_once(" - ") {
+            Some((l, r)) => (l.trim(), r.trim()),
+            None => (after_bar.split_whitespace().next().unwrap_or(""), ""),
+        };
+        if let Some((a, b)) = frac.split_once('/') {
+            if let (Ok(cur), Ok(tot)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) {
+                if tot > 0 && cur <= tot {
+                    let label = if tail.is_empty() {
+                        format!("tenseur {cur}/{tot}")
+                    } else {
+                        format!("tenseur {cur}/{tot} · {tail}")
+                    };
+                    return Some((cur, tot, label));
+                }
+            }
+        }
+    }
     None
+}
+
+/// Lit un flux en découpant sur `\r` ET `\n` : indispensable pour les barres de progression
+/// qui se mettent à jour sur la même ligne avec `\r` (comme `sd-cli -M convert`).
+fn read_progress_stream<R: Read>(mut reader: R, mut on_chunk: impl FnMut(String)) {
+    let mut buf = [0u8; 1024];
+    let mut acc = Vec::<u8>::new();
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &buf[..n] {
+                    if b == b'\r' || b == b'\n' {
+                        if !acc.is_empty() {
+                            let s = String::from_utf8_lossy(&acc).into_owned();
+                            acc.clear();
+                            on_chunk(s);
+                        }
+                    } else if acc.len() < 4096 {
+                        acc.push(b);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !acc.is_empty() {
+        on_chunk(String::from_utf8_lossy(&acc).into_owned());
+    }
+}
+
+fn fmt_size_short(bytes: u64) -> String {
+    const GB: f64 = 1_073_741_824.0;
+    const MB: f64 = 1_048_576.0;
+    if bytes as f64 >= GB { format!("{:.2} Go", bytes as f64 / GB) }
+    else { format!("{:.0} Mo", bytes as f64 / MB) }
 }
 
 fn hidden_cmd(exe: &Path) -> Command {
@@ -97,6 +175,7 @@ fn run_external_quant(
     src: &Path,
     output: &Path,
     part: &Path,
+    est_bytes: u64,
     engine_label: &str,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(f64, Option<f64>, String),
@@ -113,35 +192,35 @@ fn run_external_quant(
         .spawn()
         .map_err(|e| format!("Impossible de lancer {engine_label} : {e}"))?;
 
-    // Lit stderr et stdout dans un fil dédié pour ne jamais bloquer le processus enfant.
-    let shared_progress = Arc::new(Mutex::new((0.0f64, String::from("Initialisation du moteur…"), Vec::<String>::new())));
+    // Lit stderr et stdout en découpant sur \r ET \n pour capter en direct les barres de `sd-cli` et `llama-quantize`.
+    let shared_progress = Arc::new(Mutex::new((0.0f64, String::new(), Vec::<String>::new())));
     let mut readers = Vec::new();
     if let Some(stderr) = child.stderr.take() {
         let sp = shared_progress.clone();
         readers.push(std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            read_progress_stream(stderr, |line| {
                 let mut g = sp.lock().unwrap();
                 if let Some((cur, tot, label)) = parse_quant_progress(&line) {
                     g.0 = (cur as f64 / tot as f64 * 100.0).clamp(0.0, 99.5);
-                    if !label.is_empty() { g.1 = format!("{label} ({cur}/{tot})"); }
+                    if !label.is_empty() { g.1 = label; }
                 }
                 if g.2.len() >= 25 { g.2.remove(0); }
                 g.2.push(line);
-            }
+            });
         }));
     }
     if let Some(stdout) = child.stdout.take() {
         let sp = shared_progress.clone();
         readers.push(std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            read_progress_stream(stdout, |line| {
                 let mut g = sp.lock().unwrap();
                 if let Some((cur, tot, label)) = parse_quant_progress(&line) {
                     g.0 = (cur as f64 / tot as f64 * 100.0).clamp(0.0, 99.5);
-                    if !label.is_empty() { g.1 = format!("{label} ({cur}/{tot})"); }
+                    if !label.is_empty() { g.1 = label; }
                 }
                 if g.2.len() >= 25 { g.2.remove(0); }
                 g.2.push(line);
-            }
+            });
         }));
     }
 
@@ -153,11 +232,28 @@ fn run_external_quant(
             let _ = fs::remove_file(part);
             return Err("Compression annulée.".into());
         }
-        let (pct, msg) = {
+        let (mut pct, mut msg) = {
             let g = shared_progress.lock().unwrap();
             (g.0, g.1.clone())
         };
+        let written = fs::metadata(part).map_or(0, |m| m.len());
         let elapsed = start.elapsed().as_secs_f64();
+
+        // Secours si le moteur tamponne sa sortie : on suit l'avancement réel via la taille du fichier .part sur le disque.
+        if pct <= 0.1 && written > 0 && est_bytes > 0 {
+            pct = (written as f64 / est_bytes as f64 * 100.0).clamp(1.0, 95.0);
+        }
+        if msg.is_empty() {
+            if written > 0 {
+                let speed = if elapsed > 0.5 { format!(" · {:.1} Mo/s", written as f64 / 1_048_576.0 / elapsed) } else { String::new() };
+                msg = format!("{} écrits{}", fmt_size_short(written), speed);
+            } else {
+                msg = "Initialisation du moteur…".into();
+            }
+        } else if written > 0 {
+            msg = format!("{msg} · {} écrits", fmt_size_short(written));
+        }
+
         let eta = (pct > 2.0 && pct < 99.5).then(|| elapsed * (100.0 - pct) / pct);
         on_progress(pct, eta, msg);
 
@@ -209,6 +305,7 @@ enum JobKind {
         src: PathBuf,
         output: PathBuf,
         part: PathBuf,
+        est_bytes: u64,
         engine_label: String,
     },
     Rust(mc::Plan),
@@ -267,7 +364,7 @@ impl Compressor {
                         "-o".into(), part.display().to_string(),
                         "--type".into(), sd_type.into(),
                     ];
-                    JobKind::External { exe, args, src: path, output, part, engine_label: format!("sd-cli ({sd_type})") }
+                    JobKind::External { exe, args, src: path, output, part, est_bytes: need, engine_label: format!("sd-cli ({sd_type})") }
                 } else if ext == "gguf" && llama_q.is_some() {
                     let need = (src_bytes as f64 * est_ratio) as u64;
                     if need.saturating_add(DISK_RESERVE) > free {
@@ -287,7 +384,7 @@ impl Compressor {
                         llama_type.into(),
                         threads,
                     ];
-                    JobKind::External { exe, args, src: path, output, part, engine_label: format!("llama-quantize ({llama_type})") }
+                    JobKind::External { exe, args, src: path, output, part, est_bytes: need, engine_label: format!("llama-quantize ({llama_type})") }
                 } else if ext == "gguf" {
                     let fmt = rust_fmt.ok_or("Le mode 3 bits (Q3_K_S) nécessite le moteur llama.cpp installé (Réglages → Fichiers et moteurs).")?;
                     let plan = mc::plan(&path, fmt)?;
@@ -324,8 +421,8 @@ impl Compressor {
             let before = process_memory(pid).unwrap_or(0);
             let (mut peak, mut last) = (before, Instant::now());
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &job {
-                JobKind::External { exe, args, src, output, part, engine_label } => {
-                    run_external_quant(exe, args, src, output, part, engine_label, &me.cancel, |pct, eta, msg| {
+                JobKind::External { exe, args, src, output, part, est_bytes, engine_label } => {
+                    run_external_quant(exe, args, src, output, part, *est_bytes, engine_label, &me.cancel, |pct, eta, msg| {
                         peak = peak.max(process_memory(pid).unwrap_or(0));
                         let mut s = me.state.lock().unwrap();
                         s.percent = pct;
@@ -383,11 +480,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_llama_quantize_progress_lines() {
+    fn parses_llama_quantize_and_sd_cli_progress_lines() {
         assert_eq!(
             parse_quant_progress("[  12/ 291] blk.0.attn_q.weight - [4096, 4096, 1, 1]"),
             Some((12, 291, "blk.0.attn_q.weight".into()))
         );
+        assert_eq!(
+            parse_quant_progress("  |################################################  | 1072/1130 -  36.17MB/s\x1b[K"),
+            Some((1072, 1130, "tenseur 1072/1130 · 36.17MB/s".into()))
+        );
         assert_eq!(parse_quant_progress("llama_model_quantize: done"), None);
+
+        // Vérifie le découpage sur \r ET \n (format sd-cli).
+        let sample = b"init\n\r  |#   | 1/10 - 10MB/s\r  |#####| 5/10 - 20MB/s\r\n";
+        let mut seen = Vec::new();
+        read_progress_stream(&sample[..], |s| {
+            if let Some((c, t, _)) = parse_quant_progress(&s) { seen.push((c, t)); }
+        });
+        assert_eq!(seen, vec![(1, 10), (5, 10)]);
     }
 }
