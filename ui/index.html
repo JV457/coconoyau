@@ -957,7 +957,9 @@ async function generateImage(description){
  const models=locals.filter(usable),model=models.find(m=>m.name===current&&(kindOf(m.name)==='image'||kindOf(m.name)==='video'));
  if(!model){await say('Choisis d\'abord un modèle d\'image ou de vidéo en bas.');return}
  const kindNow=kindOf(model.name);
- const set=imgSet(),textModel=models.find(m=>kindOf(m.name)==='text');
+ const set=imgSet(),textModels=models.filter(m=>kindOf(m.name)==='text'&&!m.helper);
+ // Pour traduire fidèlement sans censure ni édulcoration, on préfère un modèle « abliterated » ou « uncensored » s'il est installé.
+ const textModel=textModels.find(m=>/abliterated|uncensored/i.test(m.name))||textModels[0];
  // Ton message (le prompt tapé) apparaît comme une vraie bulle de discussion, exactement comme pour le texte,
  // pour qu'on le revoie toujours clairement, même en rouvrant la conversation plus tard.
  const target=ensureChat(description),mine={role:'user',content:description,show:description};
@@ -1349,12 +1351,12 @@ document.querySelector('img.logo').src=document.querySelector('link[rel=icon]').
   const fixed=ratio==='hd1080'||ratio==='hd720';
   $('#i-sizelab').classList.toggle('hide',fixed);
   const [tw,th]=ratio==='hd1080'?[1920,1080]:ratio==='hd720'?[1280,720]:ratio==='portrait'?[sz,Math.min(1536,Math.floor(sz*1.5/64)*64)]:ratio==='landscape'?[Math.min(1536,Math.floor(sz*1.5/64)*64),sz]:[sz,sz];
-  const r32=v=>Math.max(256,Math.floor((v+16)/32)*32);
-  const [gw,gh]=comp==='double'?(ratio==='hd1080'?[512,288]:[r32(Math.floor(tw/4)),r32(Math.floor(th/4))]):comp==='single'?(ratio==='hd1080'?[960,544]:[r32(Math.floor(tw/2)),r32(Math.floor(th/2))]):[tw,th];
+  const r32=(v,min=256)=>Math.max(min,Math.floor((v+16)/32)*32);
+  const [gw,gh]=comp==='double'?(ratio==='hd1080'?[640,352]:[r32(Math.floor(tw/3),320),r32(Math.floor(th/3),320)]):comp==='single'?(ratio==='hd1080'?[960,544]:[r32(Math.floor(tw/2)),r32(Math.floor(th/2))]):[tw,th];
   $('#i-comphint').textContent=comp==='double'
-   ?`Double compression : calcul rapide en ${gw}×${gh} (EasyCache + 1 passe) → agrandissement progressif en ${tw}×${th} + fichier JPEG compressé (~100–200 Ko).`
+   ?`Double compression : calcul rapide en ${gw}×${gh} (EasyCache + CFG adapté au modèle) → agrandissement CAS en ${tw}×${th} + JPEG qualité 85 (~200–350 Ko).`
    :comp==='single'
-   ?`Compression simple : calcul en ${gw}×${gh} (EasyCache) → agrandissement net en ${tw}×${th} + fichier JPEG haute qualité.`
+   ?`Compression simple : calcul en ${gw}×${gh} (EasyCache) → agrandissement net en ${tw}×${th} + JPEG haute qualité.`
    :`Natif : calcul complet en ${tw}×${th} (PNG) — très long sans carte graphique dédiée.`;
  };
  $('#i-size').onchange=e=>{store.set('imgsize',+e.target.value);updateImgHint()};

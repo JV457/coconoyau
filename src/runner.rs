@@ -59,11 +59,11 @@ pub fn sd_ram_flags(help: &str, ram: Ram, model: &str) -> Vec<String> {
     f
 }
 
-/// Modèles qui comprennent une passe unique (CFG 1.0) sans perdre la cohérence du prompt :
-/// modèles Flow/DiT (Qwen Image, Flux, Z-Image, SD3) et variantes distillées (Turbo, Lightning, LCM, Hyper).
-/// Les modèles UNet classiques (SD 1.5 / SDXL standard) ont besoin d'un CFG > 1 pour suivre la description.
+/// Modèles distillés qui supportent une passe unique (CFG = 1.0) sans perdre la cohérence du prompt :
+/// variantes Turbo / Lightning / LCM / Hyper / Schnell / Z-Image.
+/// ATTENTION : Qwen Image 2.1, Flux Dev, SDXL et SD 1.5 standard ne sont PAS distillés — à CFG 1.0
+/// ils ignorent quasiment la description et produisent des images floues/hors-sujet.
 pub fn supports_single_pass_cfg(model: &str) -> bool {
-    if compat::image_family(model) == Family::Heavy { return true; }
     let low = model.to_ascii_lowercase();
     ["turbo", "lightning", "lcm", "hyper", "schnell", "distill", "z-image", "z_image"]
         .iter().any(|k| low.contains(k))
@@ -73,26 +73,33 @@ pub fn supports_single_pass_cfg(model: &str) -> bool {
 pub fn sd_speed_flags(help: &str, model: &str, gen_w: u32, gen_h: u32, compression: Compression) -> Vec<String> {
     let mut f = Vec::new();
     if compression == Compression::None { return f; }
-    // Cache des étapes intermédiaires (DiT = easycache, UNet = ucache) : saute les passes redondantes.
+    // Cache des étapes intermédiaires (DiT = easycache, UNet = ucache) : saute les passes redondantes
+    // avec un seuil conservateur (0.15) pour ne pas détruire les détails ni sauter la moitié des étapes.
     if help.contains("--cache-mode") {
         let heavy = compat::image_family(model) == Family::Heavy;
         if heavy && help.contains("easycache") {
             f.extend(strings(&["--cache-mode", "easycache"]));
             if compression == Compression::Double && help.contains("--cache-option") {
-                f.extend(strings(&["--cache-option", "threshold=0.25"]));
+                f.extend(strings(&["--cache-option", "threshold=0.15"]));
             }
         } else if !heavy && help.contains("ucache") {
             f.extend(strings(&["--cache-mode", "ucache"]));
         }
     }
-    // En double compression : passe unique (CFG = 1.0 -> 2× plus rapide) pour Flow/DiT/Turbo ;
-    // CFG modéré (4.5) pour SD 1.5 / SDXL classique afin de garder une excellente fidélité au prompt.
+    // En double compression : CFG = 1.0 (1 passe) uniquement pour les modèles distillés (Turbo/Z-Image/Schnell).
+    // Pour Qwen Image / Flux Dev : CFG 3.5 ; pour SD 1.5 / SDXL classique : CFG 5.0 (fidélité au prompt préservée).
     if compression == Compression::Double && help.contains("--cfg-scale") {
-        let cfg = if supports_single_pass_cfg(model) { "1.0" } else { "4.5" };
+        let cfg = if supports_single_pass_cfg(model) {
+            "1.0"
+        } else if compat::image_family(model) == Family::Heavy {
+            "3.5"
+        } else {
+            "5.0"
+        };
         f.extend(strings(&["--cfg-scale", cfg]));
     }
     // Sur les grandes images, des tuiles VAE plus larges (512×512, recouvrement réduit) évitent de recalculer 3× les bords.
-    if (gen_w > 512 || gen_h > 512) && help.contains("--vae-tiling") {
+    if (gen_w > 640 || gen_h > 640) && help.contains("--vae-tiling") {
         if help.contains("--vae-tile-size") { f.extend(strings(&["--vae-tile-size", "512x512"])); }
         if help.contains("--vae-tile-overlap") { f.extend(strings(&["--vae-tile-overlap", "0.125"])); }
     }
@@ -369,8 +376,8 @@ impl Runner {
         }
         if let Some(seed) = req.seed { args.extend(["-s".into(), seed.to_string()]); }
         let mut extra = if ram == Ram::Normal { Vec::new() } else { sd_ram_flags(&help, ram, &model_str) };
-        // Sur une petite image générée (<= 512×512), --vae-tiling découpe inutilement en 6 tuiles (~6× plus lent).
-        if gen_w <= 512 && gen_h <= 512 {
+        // Sur une petite image générée (<= 640×640), --vae-tiling découpe inutilement en plusieurs tuiles (~4-6× plus lent).
+        if gen_w <= 640 && gen_h <= 640 {
             extra.retain(|f| f != "--vae-tiling");
         }
         let speed = sd_speed_flags(&help, &model_str, gen_w, gen_h, req.compression);
@@ -643,11 +650,15 @@ mod tests {
         assert!(sd_speed_flags(help, "qwen-image.gguf", 1920, 1088, Compression::None).is_empty());
         let s = sd_speed_flags(help, "qwen-image.gguf", 960, 544, Compression::Single).join(" ");
         assert!(s.contains("--cache-mode easycache") && !s.contains("--cfg-scale") && s.contains("--vae-tile-size 512x512"));
-        let d = sd_speed_flags(help, "qwen-image.gguf", 512, 288, Compression::Double).join(" ");
-        assert!(d.contains("--cache-mode easycache") && d.contains("--cache-option threshold=0.25") && d.contains("--cfg-scale 1.0") && !d.contains("--vae-tile-size"));
-        // Un SDXL classique garde un CFG modéré (4.5) au lieu de 1.0 pour préserver la compréhension du prompt.
-        let sdxl = sd_speed_flags(help, "lustify_v20_sdxl.gguf", 512, 288, Compression::Double).join(" ");
-        assert!(sdxl.contains("--cache-mode ucache") && sdxl.contains("--cfg-scale 4.5"));
+        // Qwen Image 2.1 n'est pas distillé : CFG 3.5 + EasyCache 0.15 pour garder une vraie compréhension du prompt.
+        let d = sd_speed_flags(help, "qwen-image.gguf", 640, 352, Compression::Double).join(" ");
+        assert!(d.contains("--cache-mode easycache") && d.contains("--cache-option threshold=0.15") && d.contains("--cfg-scale 3.5") && !d.contains("--vae-tile-size"));
+        // Un modèle Turbo / Z-Image distillé passe bien en CFG 1.0 (1 passe).
+        let turbo = sd_speed_flags(help, "z_image_turbo.gguf", 640, 352, Compression::Double).join(" ");
+        assert!(turbo.contains("--cfg-scale 1.0"));
+        // Un SDXL classique garde CFG 5.0 pour préserver la compréhension du prompt.
+        let sdxl = sd_speed_flags(help, "lustify_v20_sdxl.gguf", 640, 352, Compression::Double).join(" ");
+        assert!(sdxl.contains("--cache-mode ucache") && sdxl.contains("--cfg-scale 5.0"));
     }
 
     #[test]

@@ -77,12 +77,12 @@ pub fn generation_dimensions(target_w: u32, target_h: u32, mode: Compression) ->
             (w, h)
         }
         Compression::Double => {
-            // Double compression : ÷4 par côté (16× moins de pixels).
-            // 512×288 est exactement 16:9 et multiple de 32.
-            if (target_w, target_h) == (1920, 1080) { return (512, 288); }
-            if (target_w, target_h) == (1080, 1920) { return (288, 512); }
-            let w = round_step(target_w / 4, 32, 256);
-            let h = round_step(target_h / 4, 32, 256);
+            // Double compression : ~9× moins de pixels que 1920×1080 tout en gardant assez de finesse
+            // pour les visages et détails (640×352 est multiple de 32 et quasiment 16:9).
+            if (target_w, target_h) == (1920, 1080) { return (640, 352); }
+            if (target_w, target_h) == (1080, 1920) { return (352, 640); }
+            let w = round_step(target_w / 3, 32, 320);
+            let h = round_step(target_h / 3, 32, 320);
             (w, h)
         }
     }
@@ -230,9 +230,9 @@ mod tests {
     fn hd1080_generation_sizes() {
         assert_eq!(generation_dimensions(1920, 1080, Compression::None), (1920, 1088));
         assert_eq!(generation_dimensions(1920, 1080, Compression::Single), (960, 544));
-        assert_eq!(generation_dimensions(1920, 1080, Compression::Double), (512, 288));
+        assert_eq!(generation_dimensions(1920, 1080, Compression::Double), (640, 352));
         assert_eq!(generation_dimensions(1024, 1024, Compression::Single), (512, 512));
-        assert_eq!(generation_dimensions(1024, 1024, Compression::Double), (256, 256));
+        assert_eq!(generation_dimensions(1024, 1024, Compression::Double), (352, 352));
     }
 
     #[test]

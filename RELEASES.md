@@ -3,6 +3,15 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.29 — 18 décembre 2026 : images beaucoup plus nettes et fidèles au prompt en double compression
+
+- **Qualité et fidélité au prompt corrigées (`runner.rs`, `image_post.rs`) :**
+  - `Qwen Image 2.1`, `Flux Dev` et `SDXL`/`SD 1.5` classiques ne reçoivent plus `--cfg-scale 1.0` (qui désactivait la guidance et rendait l'image floue ou hors-sujet) : ils passent à un vrai CFG équilibré (`3.5` pour Qwen Image / Flow, `5.0` pour SDXL/SD 1.5). Seuls les modèles distillés (`Turbo`, `Z-Image`, `Lightning`, `Schnell`, `LCM`) restent en passe unique `CFG 1.0`.
+  - Seuil `EasyCache` abaissé de `0.25` à `0.15` pour ne plus sauter près de la moitié des étapes.
+  - Résolution interne en double compression Full HD portée de `512×288` à **`640×352`** (+53 % de finesse sur les visages et détails, tout en restant ~9× moins de pixels que `1920×1080`) et qualité JPEG montée à `85` (double) / `90` (simple).
+- **Traduction fidèle des descriptions (`ui/index.html`) :**
+  - Pour traduire les descriptions d'images du français vers l'anglais, CocoNoyau choisit désormais en priorité un modèle texte `abliterated` ou `uncensored` s'il est présent sur le PC (au lieu du premier modèle censuré de la liste qui pouvait édulcorer ou réécrire le prompt).
+
 ## 2.9.28 — 18 décembre 2026 : suivi de progression en direct pendant la double compression
 
 - **Affichage en temps réel de la compression (`sd-cli` et `llama-quantize`) :**
