@@ -1,9 +1,9 @@
 {
   "version": "2.9.27",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "Correctifs et nouveautés 2.9.27 : 1) Mises à jour réparées (compare Release GitHub + update.json, support Linux dans les Releases, workflow GitHub compatible SHA-256). 2) Vraie double compression Q2_K / Q3_K / Q4_K des modèles IA (même déjà quantifiés, 100 % lisible par llama.cpp et sd-cli) + reconstruction d'images CAS anti-halo. 3) Navigation libre entre conversations et « Nouveau chat » pendant qu'une génération est en cours.",
+  "notes": "- **Mises à jour et GitHub corrigés :**   - `update::check()` compare désormais la dernière Release GitHub **et** `update.json` pour toujours retenir la version la plus récente (une vieille release mal taguée comme `v1.9.23` ne masque plus les mises à jour).   - Les Releases GitHub proposent aussi les fichiers Linux (`.pkg.tar.zst` et `.tar.gz`), pas uniquement le `.exe` Windows.   - `/usr/local/bin/coconoyau` n'est plus confondu avec un paquet `pacman` (`/usr/bin/` uniquement).   - Les workflows GitHub Actions (`release.yml` et `signature.yml`) utilisent `git clone` au lieu de `actions/checko",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "",
+  "exe_sha256": "82bab6a0c8bc36411bac87f62765edc229ca901c6b4c126cfc2f1713a2ef4884",
   "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.27-1-x86_64.pkg.tar.zst",
   "linux_tar_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
 }
