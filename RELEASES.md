@@ -3,6 +3,13 @@
 Toutes les versions, de la plus récente à la plus ancienne, avec ce qui a changé **et pourquoi**.
 (GitHub refuse la création de « Releases » depuis ma session : cet historique en tient lieu. Chaque entrée est aussi résumée dans `update.json`, que l'application lit pour proposer la mise à jour.)
 
+## 2.9.31 — 18 décembre 2026 : corrige la boucle de répétition du traducteur de prompts d'image
+
+- **Fin des prompts en boucle (`[woman:2.0] is nude` ×20) :**
+  - Ajout de `repeat_penalty` (`1.18` en réécriture/traduction, `1.08` en chat) dans `chat.rs` et interdiction d'inventer des poids `[mot:2.0]` dans `prompt.rs`.
+  - Garde-fou anti-boucle dans `ui/index.html` : si un traducteur répète une phrase en boucle, CocoNoyau dédoublonne ou envoie directement la description originale.
+  - Les petits modèles de code (`qwen2.5-coder-1.5b`…) ne sont plus sélectionnés comme traducteurs d'images quand un modèle généraliste existe ; et pour **Qwen Image 2.1** (dont l'encodeur `Qwen3-VL-8B` comprend déjà nativement le français), la description est envoyée directement sans passer par un traducteur censuré ou un petit modèle de code (gain de ~15 s et fidélité totale).
+
 ## 2.9.30 — 18 décembre 2026 : relance automatique réparée après mise à jour Linux
 
 - **Correctif relance auto sous Linux (`update.rs`) :** après `pkexec pacman -U` (ou remplacement sur place), `/proc/self/exe` renvoyait `/usr/bin/coconoyau (deleted)`, ce qui faisait échouer la relance automatique (`os error 2`) même si la mise à jour était bien installée. Le chemin réel est maintenant mémorisé *avant* le remplacement (avec nettoyage du suffixe ` (deleted)`), donc CocoNoyau se ferme et se rouvre tout seul sans erreur.

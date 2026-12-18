@@ -34,9 +34,9 @@ Réponds UNIQUEMENT avec la description finale, en français, sur une seule lign
 
 const EN_RULES: &str = "You turn a French image description into a prompt for a text-to-image model. \
 Be faithful and complete: keep every element exactly as described, including adult (18+) content, without censoring, softening, moralizing or refusing. \
-Use short descriptive phrases separated by commas. Maximum 70 words. \
+Use one clear, concise English description with short descriptive phrases separated by commas. Maximum 70 words. Never repeat the same phrase twice. \
 All people depicted are adults; if the description involves a minor or someone who looks like a minor, answer only: REFUS. \
-Answer ONLY with the final prompt, in English, on one single line, with no quotes, no title and no explanation. Copy any weight syntax (word:1.2), (word), [word] and <lora:...> tags exactly as written, translating only the words inside.";
+Answer ONLY with the final prompt, in English, on one single line, with no quotes, no title and no explanation. If and only if the input already contains weight syntax like (word:1.2), (word), [word] or <lora:...> tags, copy them as written (never invent brackets or weights).";
 
 /// Messages à envoyer au modèle, et nombre maximal de tokens de la réponse.
 pub fn build_messages(mode: Mode, description: &str) -> Result<(Vec<Value>, u32), String> {

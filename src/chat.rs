@@ -144,6 +144,8 @@ impl Chat {
     fn stream(&self, messages: Vec<Value>, max_tokens: u32, temperature: Option<f64>) -> Result<Option<f64>, String> {
         let start = Instant::now();
         let mut body = json!({ "messages": messages, "max_tokens": max_tokens, "stream": true,
+            // Évite les boucles de répétition sur les petits modèles (ex. 1.5B) tout en restant naturel.
+            "repeat_penalty": if temperature.is_some() { 1.18 } else { 1.08 },
             // Options de llama-server : progression de la lecture et vitesse en direct.
             "return_progress": true, "timings_per_token": true });
         if let Some(t) = temperature { body["temperature"] = json!(t); }

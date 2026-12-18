@@ -1,9 +1,9 @@
 {
-  "version": "2.9.30",
+  "version": "2.9.31",
   "url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Installer.exe",
-  "notes": "- **Correctif relance auto sous Linux (`update.rs`) :** après `pkexec pacman -U` (ou remplacement sur place), `/proc/self/exe` renvoyait `/usr/bin/coconoyau (deleted)`, ce qui faisait échouer la relance automatique (`os error 2`) même si la mise à jour était bien installée. Le chemin réel est maintenant mémorisé *avant* le remplacement (avec nettoyage du suffixe ` (deleted)`), donc CocoNoyau se ferme et se rouvre tout seul sans erreur.",
+  "notes": "Corrige la boucle de répétition du traducteur de prompts d'image : repeat_penalty, garde-fou anti-boucle, exclusion des petits modèles de code pour la traduction, et envoi direct du français pour Qwen Image 2.1 (encodeur multilingue natif).",
   "page": "https://github.com/JV457/coconoyau",
-  "exe_sha256": "ca941ba72a0b78bbc1599c50d030af5f62ac216bc33e25755e9ddeaedfa9b78b",
-  "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.30-1-x86_64.pkg.tar.zst",
+  "exe_sha256": "",
+  "linux_pkg_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/coconoyau-2.9.31-1-x86_64.pkg.tar.zst",
   "linux_tar_url": "https://raw.githubusercontent.com/JV457/coconoyau/main/dist/CocoNoyau-Linux-x86_64.tar.gz"
 }

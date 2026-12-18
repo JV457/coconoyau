@@ -951,15 +951,31 @@ async function runText(modelName,mode,text,label,status){
   const out=rep.text.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/^\s*(prompt|description|réponse)\s*:\s*/i,'').replace(/[\r\n]+/g,' ').replace(/^["«»“”\s]+|["«»“”\s]+$/g,'').trim();
   if(!out)throw new Error('Le modèle n\'a rien répondu : réessaie, ou prends un autre modèle de texte.');
   if(REFUSED.test(out))throw new Error(/^\s*refus\s*$/i.test(out)?'La description a été refusée : elle semble concerner une personne mineure (seuls les adultes sont acceptés).':'Le modèle de texte a refusé de traduire. Prends un modèle « abliterated » ou « uncensored », ou décoche la traduction dans Réglages → Images.');
-  return out}}
+  // Garde-fou anti-boucle : certains petits modèles (ex. 1.5B coder) répètent la même phrase en boucle
+  // (« [woman:2.0] is nude. [woman:2.0] is nude... »). On dédoublonne, et si c'est clairement corrompu
+  // on renvoie null-fallback (la description d'origine sera envoyée directement au moteur d'image).
+  const pieces=out.split(/(?<=[.!?])\s+|,\s*/).map(s=>s.trim()).filter(Boolean);
+  const seen=new Set(),uniq=[];
+  for(const p of pieces){const k=p.toLowerCase();if(!seen.has(k)){seen.add(k);uniq.push(p)}}
+  if(pieces.length>=4&&uniq.length<=pieces.length/2)return text;
+  return uniq.join(', ')}}
 async function generateImage(description){
  if(busy())return;
  const models=locals.filter(usable),model=models.find(m=>m.name===current&&(kindOf(m.name)==='image'||kindOf(m.name)==='video'));
  if(!model){await say('Choisis d\'abord un modèle d\'image ou de vidéo en bas.');return}
  const kindNow=kindOf(model.name);
  const set=imgSet(),textModels=models.filter(m=>kindOf(m.name)==='text'&&!m.helper);
- // Pour traduire fidèlement sans censure ni édulcoration, on préfère un modèle « abliterated » ou « uncensored » s'il est installé.
- const textModel=textModels.find(m=>/abliterated|uncensored/i.test(m.name))||textModels[0];
+ // Pour traduire fidèlement sans boucle : on écarte les petits modèles de code (ex. 1.5B coder),
+ // on privilégie un modèle généraliste abliterated/uncensored, sinon le plus gros modèle généraliste.
+ const general=textModels.filter(m=>!/coder|starcoder|codellama|codestral/i.test(m.name));
+ const pool=general.length?general:textModels;
+ const textModel=pool.filter(m=>/abliterated|uncensored/i.test(m.name)).sort((a,b)=>b.size-a.size)[0]
+  ||pool.slice().sort((a,b)=>b.size-a.size)[0];
+ // Qwen Image 2.1 utilise déjà Qwen3-VL-8B comme encodeur de texte natif multilingue (comprend très bien le français) :
+ // s'il n'y a aucun traducteur généraliste uncensored, inutile de risquer une mauvaise traduction ou censure.
+ const nativeMultilingual=/qwen[-_]?image/i.test(model.name);
+ const hasUncensoredGeneral=general.some(m=>/abliterated|uncensored/i.test(m.name));
+ const shouldTranslate=set.tr&&textModel&&(!nativeMultilingual||hasUncensoredGeneral);
  // Ton message (le prompt tapé) apparaît comme une vraie bulle de discussion, exactement comme pour le texte,
  // pour qu'on le revoie toujours clairement, même en rouvrant la conversation plus tard.
  const target=ensureChat(description),mine={role:'user',content:description,show:description};
@@ -972,7 +988,7 @@ async function generateImage(description){
  try{
   let prompt=description;
   // La description (en français) est traduite en anglais par le modèle de texte : les modèles d'image la comprennent mieux.
-  if(set.tr&&textModel){const t=await runText(textModel.name,'translate',description,'Traduction de ta description en anglais…',status);if(t===null){c.remove();return}prompt=t}
+  if(shouldTranslate){const t=await runText(textModel.name,'translate',description,'Traduction de ta description en anglais…',status);if(t===null){c.remove();return}prompt=t}
   r=await launch(model.name,kindNow,false,{prompt,negative:set.neg,output_dir:set.folder,size:set.size,steps:set.steps,ratio:set.ratio,compression:set.comp,...(set.seed===''||set.seed==null?{}:{seed:+set.seed})});
  }catch(e){status.replaceChildren(el('div',e.message,'red'));return}
  finally{loading=null;setBusy()}
